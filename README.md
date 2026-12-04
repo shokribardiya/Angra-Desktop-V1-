@@ -1,4 +1,5 @@
 # ANGRA Desktop
+<img width="1661" height="947" alt="file_00000000cd8481f4a4e218020b0d6c77" src="https://github.com/user-attachments/assets/3895559e-7224-431a-a460-4636b75ab611" />
 
 ANGRA is a desktop AI workbench by **Oblivion**. It connects language
 models to a supervised tool runtime for coding, debugging, research,
