@@ -1,6 +1,6 @@
 
 """
-ANGRA V11.6 - OBLIVION  (V11.6.0: CODE LAB AUTONOMY - new lab.autofix self-repair loop (runs the code, reads the real error, fixes, re-runs until it passes; works on your own code AND code the user pastes; can require a clean render), new lab.screenshot (real screenshots of web pages/localhost apps, Python GUI windows tkinter/turtle/pygame/PyQt/PySide/matplotlib, terminal output, saved images) shown INLINE in the chat, lab.desktop_shot for other GUI programs (approval), automatic delivery of images programs save, user-pasted code is auto-verified; V11.5.0: SECURITY STUDIO IS NOW ACTION-FIRST - terse analyst (short reports, no chatter); new "Web inspector" lane (passive, authorised-only website exposure check: headers, TLS, cookies, CORS, exposed files, directory listing, open ports); new "Code Lab" lane (copies the project into the Code Lab sandbox, compiles, runs AST bug checks and the project tests, reports bugs/crashes as findings); both lanes are part of Full audit and have chips + palette commands;
+ANGRA V12.4 - OBLIVION  (V12.4.0: OBLIVION SEARCH - one Anthropic-style search system for every searchable surface (chat window, Security, Studio): full-screen overlay with the animated OBLIVION logo, living tile ring that collapses into a linked result graph, ranked results with highlighted snippets inside chat messages, scope pills, operators (status: agent: sev: file: cwe:), recent searches, Ctrl+K everywhere; V12.3.1: UI NAVIGATION FIXES - Code Lab no longer also opens Studio, each tool tile opens only its own section, hidden sidebar can always be reopened, Chat/Code tabs work, Esc closes Security/Skills/MCP); V12.3.0: AUTO CODE LAB - asking the main chat to write/build/fix code (a mod, script, plugin, bot, app...) automatically switches it into Code Lab mode (tools even in fast chat, bigger budget, build-run-fix-deliver protocol, gate against untested code; /autolab on|off); Security runs Code Lab behind the scenes to verify every prepared patch (syntax + tests before/after, culprit bisect, blocks patches that break tests) and syntax-checks code written by the security chat); V12.2.0: SECURITY SKILLS - install skills of any type (md, txt, json, yaml, zip skill folders with SKILL.md, any text/rules file) from the Security page; enabled skills feed the language model and the decision model in every scan, validation, hunt and chat, and also work as [@name] skills in Studio/Code Lab); V12.1.0: MISSION LEDGER + VERIFICATION ENGINE - append-only mission history with Temporal Context Reconstruction (mission.recall: why a decision was made, which hypotheses failed, what changed, latest real state, contradiction detection), independent verification (verify.run: syntax/undefined names, contracts, math, files, JSON, tests, real runs, HTTP, decision model), honesty guard that audits the final answer so unproven work is never reported as done, difficulty routing (simple = fast, hard = 3 independent paths, very complex = staged multi-step search with failed-path elimination); V12.0.0: AOIDOS ENGINE MERGED - the Aoidos decision-model engine and harness are now a native part of ANGRA (no installer, no LM Studio plugin, no separate app). Security AI/Intelligence runs hybrid: decision models (System One typed noul/choice/score triage), language models, or both together, to HUNT and validate vulnerabilities (new AI vulnerability hunter lane, decision+LLM consensus with dispute flagging, decision-routed professional chat with inline reports). Decision tools (decision.assess / decision.status) are available to Studio, Code Lab and every agent; /api/decision/*; V11.6.0: V11.6.0: CODE LAB AUTONOMY - new lab.autofix self-repair loop (runs the code, reads the real error, fixes, re-runs until it passes; works on your own code AND code the user pastes; can require a clean render), new lab.screenshot (real screenshots of web pages/localhost apps, Python GUI windows tkinter/turtle/pygame/PyQt/PySide/matplotlib, terminal output, saved images) shown INLINE in the chat, lab.desktop_shot for other GUI programs (approval), automatic delivery of images programs save, user-pasted code is auto-verified; V11.5.0: SECURITY STUDIO IS NOW ACTION-FIRST - terse analyst (short reports, no chatter); new "Web inspector" lane (passive, authorised-only website exposure check: headers, TLS, cookies, CORS, exposed files, directory listing, open ports); new "Code Lab" lane (copies the project into the Code Lab sandbox, compiles, runs AST bug checks and the project tests, reports bugs/crashes as findings); both lanes are part of Full audit and have chips + palette commands;
                         V11.0.0: SECURITY now a real windowed desktop - every pane is a draggable, resizable, snappable window (edge/corner snap, maximize, minimize to taskbar, z-order, 8-way resize), layout presets (Default/Triage/Review/Focus), tile/cascade, saved layouts, right-click desktop menu, wallpapers, Ctrl+Shift+P command palette, Alt+1/2/3/M/Enter/Arrows shortcuts, live severity + agent status in the taskbar;
                         V10.8.0: horizon artwork theme with a live drifting sun on every model picker (main chat, Studio, Security) and the Models tab;
                         V10.7.2: new default shortcut/app icon (geometric polyhedron artwork);
@@ -86,7 +86,7 @@ import ssl
 from dataclasses import dataclass
 
 APP_NAME = "ANGRA"
-APP_VERSION = "11.6.0"
+APP_VERSION = "12.4.0"
 SCHEMA_VERSION = 2
 CORE_HOST = "127.0.0.1"
 DEFAULT_LMS_URL = "http://127.0.0.1:1234"
@@ -142,6 +142,7 @@ DEFAULT_CONFIG: Dict[str, object] = {
     "duo_helper_model": "",
     "duo_rounds": 2,
     "lab_autoverify": True,
+    "lab_auto": True,
     "lab_shell_auto": False,
     "voice_engine": "auto",
     "voice_tts": True,
@@ -448,7 +449,7 @@ def validate_settings_patch(patch: dict) -> dict:
             if value and (parts.scheme not in ("http", "https") or not parts.hostname or parts.username):
                 raise ApiError(400, "searxng_url must be an http(s) URL")
             out[key] = str(value).rstrip("/")[:200]
-        elif key in ("lab_autoverify", "lab_shell_auto", "voice_tts"):
+        elif key in ("lab_autoverify", "lab_auto", "lab_shell_auto", "voice_tts"):
             out[key] = bool(value)
         elif key == "voice_engine":
             if value not in ("auto", "browser", "local"):
@@ -7512,6 +7513,12 @@ class Harness:
              resume: bool = False) -> Tuple[str, dict]:
         specs = core.gateway.allowed_for(manifest, ws)
         fast = core.config.get("chat_mode") == "chat" and budget.depth == 0
+        _auto_lab = False
+        with contextlib.suppress(Exception):
+            _auto_lab = budget.depth == 0 and lab_auto_wants(core, task)
+            if _auto_lab:
+                fast = False
+                budget.model_calls, budget.tool_calls = max(budget.model_calls, 60), max(budget.tool_calls, 140)
         if fast:
             specs = [sp for sp in specs if sp.tool_id in FAST_CHAT_TOOLS]
         ctx = ToolContext(core, task, manifest, ws, budget, cancel)
@@ -7523,6 +7530,8 @@ class Harness:
                 st = json.loads(task["run_state"])
                 messages, budget.used_model, budget.used_tools, budget.used_searches = st["messages"], st["used_model"], st["used_tools"], st["used_searches"]
                 core.record_event(task["id"], "step", {"text": "Resumed from checkpoint", "model": task["model"]})
+        with contextlib.suppress(Exception):
+            messages[0]["content"] = str(messages[0]["content"]) + mission_guidance(core, task, bool(fast))
         seen_calls: Dict[str, int] = {}
         lab_nudged = 0
         text_mode = False
@@ -7603,7 +7612,7 @@ class Harness:
                     messages.append({"role": "user", "content": "[ANGRA harness] " + gate_why})
                     core.record_event(task["id"], "step", {"text": "Completion gate: " + gate_why[:90]})
                     continue
-                final = text
+                final = mission_audit_final(core, task, text) if not fast else text
                 break
             if text:
                 core.record_event(task["id"], "say", {"text": text[:6000]})
@@ -9642,6 +9651,7 @@ class SecStore:
                self._spawn(pid, run, "Code Lab bug hunter", "lab", self.l_lab)[0]]
         if self.mem(pid)["settings"].get("target"):
             ths.append(self._spawn(pid, run, "Web inspector", "web", self.l_web)[0])
+        ths.append(self._spawn(pid, run, "AI vulnerability hunter (decision + LLM)", "hunt", self.l_hunt)[0])
         for t in ths:
             t.join()
         self.merge(pid, run, {"secrets", "sast", "taint", "deps", "lab", "web"} | set(SEC_TOOLS))
@@ -9656,13 +9666,14 @@ class SecStore:
         table = {"recon": ("Recon agent", self.l_recon, ()), "secrets": ("Secrets hunter", self.l_scan, ("secrets",)), "sast": ("Code auditor (SAST + taint)", self.l_scan, ("sast",)),
                  "deps": ("Dependency auditor", self.l_deps, ()), "tools": ("Tool runner", self.l_tools, ()), "validate": ("Validator", self.l_validate, ()),
                  "fix": ("Remediation engineer", self.l_fix, ()), "report": ("Reporter", self.l_report, ()),
-                 "web": ("Web inspector", self.l_web, ()), "lab": ("Code Lab bug hunter", self.l_lab, ())}
+                 "web": ("Web inspector", self.l_web, ()), "lab": ("Code Lab bug hunter", self.l_lab, ()),
+                 "hunt": ("AI vulnerability hunter (decision + LLM)", self.l_hunt, ())}
         if kind not in table:
             raise ApiError(400, "unknown run kind")
         name, fn, args = table[kind]
         self._spawn(pid, run, name, kind, fn, *args)[0].join()
-        if kind in ("secrets", "sast", "deps", "tools", "web", "lab"):
-            self.merge(pid, run, {"secrets": {"secrets"}, "sast": {"sast", "taint"}, "deps": {"deps"}, "tools": set(SEC_TOOLS), "web": {"web"}, "lab": {"lab"}}[kind])
+        if kind in ("secrets", "sast", "deps", "tools", "web", "lab", "hunt"):
+            self.merge(pid, run, {"secrets": {"secrets"}, "sast": {"sast", "taint"}, "deps": {"deps"}, "tools": set(SEC_TOOLS), "web": {"web"}, "lab": {"lab"}, "hunt": {"ai"}}[kind])
 
     # ---- findings memory
     def merge(self, pid: str, run: dict, sources: set) -> None:
@@ -10719,10 +10730,10 @@ def h_sec_post(self, st, match, query):
         return self.send_json(200, {"ok": True})
     if act == "run":
         kind = str(o.get("kind") or "audit")
-        r = st.start(pid, kind, st.pick_model(str(o.get("model") or "")), str(o.get("prompt") or kind), {"llm_cap": int(o.get("llm_cap") or 12), "url": str(o.get("url") or "")[:300]})
+        r = st.start(pid, kind, st.pick_model(str(o.get("model") or "")), str(o.get("prompt") or kind), {"llm_cap": int(o.get("llm_cap") or 12), "url": str(o.get("url") or "")[:300], "engine": str(o.get("engine") or "auto")[:12]})
         return self.send_json(201, {"run": r["id"]})
     if act == "chat":
-        return self.send_json(201, st.chat(pid, o.get("text"), str(o.get("model") or "")))
+        return self.send_json(201, st.chat(pid, o.get("text"), str(o.get("model") or ""), str(o.get("engine") or "auto")[:12]))
     if act == "pause":
         st.paused[pid] = bool(o.get("on", True))
         st.touch(pid)
@@ -11861,7 +11872,7 @@ function renderChat(){const st=S.st,el=$('#chat');if(!st){el.innerHTML='<div cla
  for(const m of st.messages){if(m.role==='user')h+=`<div class="u" dir="auto">${esc(m.text)}</div>`;else{const mm=m.meta||{};h+=`<div class="a" dir="auto">${(mm.thought?`<div class="mt">Thought <b>${esc(mm.thought)}</b></div>`:'')}${md(m.text)}${mm.worked?`<div class="mt">Worked for <b>${esc(mm.worked)}</b></div>`:''}${mm.explored?`<div class="mt">Explored <b>${esc(mm.explored)}</b></div>`:''}<div class="ac"><span data-copy="1">⧉</span><span data-retry="1" title="Ask again">↻</span></div></div>`}}
  
  el.innerHTML=h||'<div class="empty">Ask anything, or press a chip below to launch the agents.</div>';if(near||!el._init){el.scrollTop=el.scrollHeight;el._init=1}}
-function renderChips(){$('#chips').innerHTML=[['audit','Full audit'],['recon','Recon'],['secrets','Secrets'],['sast','Code + taint'],['deps','Dependencies'],['tools','Run tools'],['lab','Code Lab'],['web','Web scan'],['validate','Validate'],['fix','Prepare fixes'],['report','Report']].map(([k,t])=>`<button class="chip" data-run="${k}">${t}</button>`).join('')}
+function renderChips(){$('#chips').innerHTML=[['audit','Full audit'],['recon','Recon'],['secrets','Secrets'],['sast','Code + taint'],['deps','Dependencies'],['tools','Run tools'],['hunt','AI hunt'],['lab','Code Lab'],['web','Web scan'],['validate','Validate'],['fix','Prepare fixes'],['report','Report']].map(([k,t])=>`<button class="chip" data-run="${k}">${t}</button>`).join('')}
 function counts(){const c=(S.st&&S.st.counts)||{};return c}
 function renderTabs(){const st=S.st,open=st?st.findings.filter(f=>!['false_positive','mitigated','fixed'].includes(f.status)).length:0,np=st?st.patches.filter(p=>!p.applied).length:0,nl=st&&st.run?st.run.lanes.length:0;
  const T=[['overview','Overview',''],['findings','Findings',open],['changes','Changes',np],['tools','Tools',''],['memory','Memory',''],['report','Report','']];
@@ -12200,6 +12211,42 @@ window.WM={focus,setPreset,tile,cascade,palette};
 bootFlow();
 
 renderChips();loadModels();loadProjects().then(()=>{if(S.pid)selectProject(S.pid);else renderAll()});setInterval(poll,900);setInterval(loadProjects,8000);
+(function(){try{const _a=api;api=function(p,b){if(b&&typeof b==='object'&&(p==='/api/security/run'||p==='/api/security/chat')&&!b.engine){const e=document.getElementById('eng');b.engine=e?e.value:'auto'}return _a(p,b)};
+const h=document.getElementById('mhint');if(h){h.insertAdjacentHTML('beforebegin','<select id="eng" class="btn sm" title="AI engine: Auto = decision + language model together" aria-label="AI engine"><option value="auto">Engine: Auto</option><option value="both">Decision + LLM</option><option value="decision">Decision model only</option><option value="llm">Language model only</option></select>');
+const e=document.getElementById('eng');e.value=localStorage.getItem('sec_engine')||'auto';e.onchange=()=>localStorage.setItem('sec_engine',e.value);
+fetch('/api/security/models',{credentials:'same-origin'}).then(r=>r.json()).then(j=>{const d=(j.engine&&j.engine.decision_models||[]).map(x=>x.name);h.textContent=d.length?'decision: '+d[0]:'no decision model loaded'}).catch(()=>{})}}catch(x){}})();
+
+(function(){try{const h=document.getElementById('eng');if(!h)return;
+h.insertAdjacentHTML('afterend','<button type="button" class="btn sm" id="skb" title="Install skills (md, txt, zip, json, rules...) the security AI will use">Skills</button>');
+const H=()=>({'X-Angra-Request':'1','Content-Type':'application/json'});
+const post=async(p,b)=>{const r=await fetch(p,{method:'POST',credentials:'same-origin',headers:H(),body:JSON.stringify(b)});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
+const get=async()=>{const r=await fetch('/api/security/skills',{credentials:'same-origin'});return (await r.json()).skills||[]};
+const b64=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]||'');r.onerror=()=>no(new Error('read failed'));r.readAsDataURL(f)});
+function open(){const old=document.getElementById('skdlg');if(old){old.remove();return}
+const d=document.createElement('div');d.id='skdlg';d.setAttribute('role','dialog');d.setAttribute('aria-label','Security skills');
+d.style.cssText='position:fixed;z-index:60;right:12px;top:56px;width:min(440px,94vw);max-height:80vh;overflow:auto;background:var(--bg2,#262624);color:var(--fg,#eee);border:1px solid var(--line,#444);border-radius:12px;padding:14px;box-shadow:0 8px 30px #0008;font-size:13px';
+const t=document.createElement('div');t.style.cssText='font-weight:600;margin-bottom:6px';t.textContent='Security skills';
+const sub=document.createElement('div');sub.style.cssText='opacity:.7;margin-bottom:8px';sub.textContent='Drop or choose any file: .md .txt .json .yaml .zip (skill folders with SKILL.md) or any text/rules file. Enabled skills are used by the language model and the decision model during scans, validation, hunting and chat.';
+const list=document.createElement('div');
+const drop=document.createElement('label');drop.style.cssText='display:block;border:1px dashed var(--line,#666);border-radius:10px;padding:14px;text-align:center;cursor:pointer;margin:8px 0';drop.textContent='+ Choose files or drop here';
+const fi=document.createElement('input');fi.type='file';fi.multiple=true;fi.hidden=true;drop.append(fi);
+const ta=document.createElement('textarea');ta.placeholder='...or paste skill text (markdown)';ta.style.cssText='width:100%;height:80px;box-sizing:border-box;background:transparent;color:inherit;border:1px solid var(--line,#555);border-radius:8px;padding:6px';
+const nm=document.createElement('input');nm.placeholder='name (optional)';nm.style.cssText='width:100%;box-sizing:border-box;margin:6px 0;background:transparent;color:inherit;border:1px solid var(--line,#555);border-radius:8px;padding:6px';
+const add=document.createElement('button');add.className='btn sm';add.textContent='Install pasted text';
+const msg=document.createElement('div');msg.style.cssText='margin-top:6px;opacity:.85';
+const x=document.createElement('button');x.className='btn sm';x.textContent='Close';x.style.cssFloat='right';x.onclick=()=>d.remove();
+async function draw(){let s=[];try{s=await get()}catch(e){}list.textContent='';if(!s.length){list.textContent='No skills installed yet.';return}
+s.forEach(k=>{const r=document.createElement('div');r.style.cssText='display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid var(--line,#3335)';
+const c=document.createElement('input');c.type='checkbox';c.checked=!!k.enabled;c.title='Use in security analysis';c.onchange=async()=>{try{await post('/api/security/skills/toggle',{name:k.name,enabled:c.checked})}catch(e){msg.textContent=e.message}};
+const s1=document.createElement('span');s1.style.flex='1';s1.textContent=k.name+(k.description?' - '+k.description:'');
+const b=document.createElement('button');b.className='btn sm';b.textContent='Remove';b.onclick=async()=>{try{await post('/api/security/skills/delete',{name:k.name});draw()}catch(e){msg.textContent=e.message}};
+r.append(c,s1,b);list.append(r)})}
+async function up(files){msg.textContent='Installing...';let n=[];try{for(const f of files){const j=await post('/api/security/skills',{filename:f.name,b64:await b64(f)});n=n.concat(j.installed)}msg.textContent='Installed: '+n.join(', ')+' (enabled)'}catch(e){msg.textContent='Error: '+e.message}draw()}
+fi.onchange=()=>{if(fi.files.length)up([...fi.files]);fi.value=''};
+['dragover','drop'].forEach(ev=>d.addEventListener(ev,e=>{e.preventDefault();if(ev==='drop'&&e.dataTransfer.files.length)up([...e.dataTransfer.files])}));
+add.onclick=async()=>{if(!ta.value.trim())return;msg.textContent='Installing...';try{const j=await post('/api/security/skills',{name:nm.value,content:ta.value,filename:(nm.value||'skill')+'.md'});msg.textContent='Installed: '+j.installed.join(', ');ta.value='';nm.value=''}catch(e){msg.textContent='Error: '+e.message}draw()};
+d.append(x,t,sub,list,drop,ta,nm,add,msg);document.body.append(d);draw()}
+document.getElementById('skb').onclick=open}catch(e){}})();
 </script></body></html>
 """
 
@@ -12685,11 +12732,676 @@ window.AngraHorizon=(()=>{
 """
 
 
+# ---------------------------------------------------------------- OBLIVION SEARCH (V12.4.0)
+# One search system for every searchable surface of ANGRA: the chat window, Security and Studio.
+# Full-screen overlay with the animated OBLIVION logo, a living ring of tiles that collapses into a result graph,
+# ranked results with highlighted snippets, scope pills, operators (status:, sev:, file: ...), recent searches.
+OBL_SEARCH_CSS = r"""
+/* ===== OBLIVION SEARCH - shared overlay for Chat, Security and Studio ===== */
+.obls{position:fixed;inset:0;z-index:2147483000;display:none;flex-direction:column;background:var(--ol-bg);color:var(--ol-ink);font:13px/1.45 "Inter","Segoe UI Variable","Segoe UI","Vazirmatn",Tahoma,system-ui,sans-serif;direction:ltr;opacity:0;transition:opacity .24s ease;-webkit-font-smoothing:antialiased;text-align:left}
+.obls.on{display:flex}.obls.vis{opacity:1}
+.obls *{box-sizing:border-box}
+.obls button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0;margin:0}
+.obls[data-th=light]{--ol-bg:#faf9f5;--ol-pill:#f0eee6;--ol-pill2:#e6e3d8;--ol-ink:#141413;--ol-mut:#757369;--ol-line:#e2dfd3;--ol-card:#f5f4ee;--ol-cardh:#ffffff;--ol-focus:#1f5fb4;--ol-btn:#141413;--ol-btnt:#faf9f5;--ol-shine:#ffffff;--ol-hlbg:rgba(31,95,180,.16);--ol-pop:#ffffff;--ol-shadow:0 18px 50px rgba(20,20,19,.14)}
+.obls[data-th=dark]{--ol-bg:#0c0c0d;--ol-pill:#1a1a1c;--ol-pill2:#262629;--ol-ink:#f2efe6;--ol-mut:#8d8b84;--ol-line:#29292c;--ol-card:#141416;--ol-cardh:#1d1d20;--ol-focus:#5b9bf0;--ol-btn:#f2efe6;--ol-btnt:#0c0c0d;--ol-shine:#7d7d7d;--ol-hlbg:rgba(91,155,240,.25);--ol-pop:#18181a;--ol-shadow:0 18px 50px rgba(0,0,0,.6)}
+
+/* top bar */
+.ol-top{position:relative;display:flex;align-items:center;gap:16px;height:80px;padding:22px 5.2vw 0;flex:none;transform:translateY(-8px);opacity:0;transition:transform .5s cubic-bezier(.2,.9,.3,1) .05s,opacity .4s ease .05s}
+.obls.vis .ol-top{transform:none;opacity:1}
+.ol-nav{display:flex;gap:10px;flex:1 1 0;min-width:0;overflow:visible}
+.ol-pill{position:relative;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 15px;border-radius:99px;background:var(--ol-pill);color:var(--ol-ink);font-size:12.5px;white-space:nowrap;transition:background .15s,color .15s,transform .15s}
+.ol-pill:hover{background:var(--ol-pill2)}
+.ol-pill:active{transform:scale(.97)}
+.ol-pill.sel{background:var(--ol-ink);color:var(--ol-bg)}
+.ol-pill svg{width:9px;height:9px;opacity:.7}
+.ol-pill:focus-visible,.ol-x:focus-visible,.ol-menu:focus-visible,.ol-chip:focus-visible,.ol-dots:focus-visible{outline:2px solid var(--ol-focus);outline-offset:2px}
+.ol-brand{position:absolute;left:50%;top:20px;height:42px;transform:translateX(-50%);cursor:default;pointer-events:auto}
+.ol-right{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex:1 1 0;min-width:0}
+.ol-field{display:flex;align-items:center;gap:8px;height:31px;width:min(310px,34vw);padding:0 10px;background:var(--ol-pill);border:1.6px solid var(--ol-focus);border-radius:8px;transition:box-shadow .2s}
+.ol-field:focus-within{box-shadow:0 0 0 4px var(--ol-hlbg)}
+.ol-field svg{width:14px;height:14px;flex:none;opacity:.55}
+.ol-in{flex:1;min-width:0;height:100%;background:none;border:0;outline:0;color:var(--ol-ink);font:inherit;font-size:13.5px}
+.ol-in::placeholder{color:var(--ol-mut)}
+.ol-x,.ol-menu{width:31px;height:31px;border-radius:8px;display:grid;place-items:center;flex:none;transition:transform .15s,background .15s}
+.ol-x{background:var(--ol-btn);color:var(--ol-btnt)}
+.ol-menu{background:var(--ol-pill);color:var(--ol-ink);border:1px solid var(--ol-line)}
+.ol-x:hover{transform:rotate(90deg)}.ol-menu:hover{background:var(--ol-pill2)}
+.ol-x svg,.ol-menu svg{width:14px;height:14px}
+
+/* stage */
+.ol-stage{position:relative;flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(330px,29vw,440px);padding-right:5.2vw}
+.ol-cv{position:relative;min-width:0;min-height:0}
+.ol-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;outline:0}
+.ol-tip{position:absolute;pointer-events:none;z-index:3;max-width:280px;padding:6px 10px;border-radius:8px;background:var(--ol-ink);color:var(--ol-bg);font-size:11.5px;line-height:1.35;box-shadow:var(--ol-shadow);opacity:0;transform:translateY(4px);transition:opacity .12s,transform .12s}
+.ol-tip.on{opacity:1;transform:none}
+.ol-tip small{display:block;opacity:.65;font-size:10.5px;margin-top:1px}
+.ol-side{position:relative;min-height:0}
+.ol-idleb,.ol-resb{position:absolute;left:0;right:0;transition:opacity .35s ease,transform .45s cubic-bezier(.2,.9,.3,1)}
+.ol-idleb{top:36%;transform:translateY(-50%)}
+.ol-resb{top:0;bottom:0;display:flex;flex-direction:column;padding-top:76px;opacity:0;pointer-events:none;transform:translateY(14px)}
+.obls.res .ol-idleb{opacity:0;pointer-events:none;transform:translateY(-50%) translateY(-14px)}
+.obls.res .ol-resb{opacity:1;pointer-events:auto;transform:none}
+.ol-h{font-size:15px;font-weight:600;margin:0 0 14px;letter-spacing:-.005em}
+.ol-chips{display:flex;flex-direction:column;align-items:flex-start;gap:9px}
+.ol-chips.row{flex-direction:row;flex-wrap:wrap}
+.ol-chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 15px;border-radius:99px;background:var(--ol-pill);font-size:13px;color:var(--ol-ink);max-width:100%;transition:background .15s,transform .15s}
+.ol-chip:hover{background:var(--ol-pill2);transform:translateX(2px)}
+.ol-chip.op{background:none;border:1px dashed var(--ol-line);font-size:12px;height:26px;padding:0 11px;font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--ol-mut)}
+.ol-chip.op:hover{color:var(--ol-ink);border-color:var(--ol-mut)}
+.ol-sub{margin-top:26px}
+.ol-sub .ol-h{font-size:12px;color:var(--ol-mut);font-weight:500;margin-bottom:10px}
+.ol-keys{margin-top:26px;color:var(--ol-mut);font-size:11.5px}
+
+/* results column */
+.ol-searching{font-size:13px;color:var(--ol-mut);margin:0 0 4px 2px}
+.ol-qh{margin:0 0 22px;font-size:34px;line-height:1.08;font-weight:650;letter-spacing:-.025em;word-break:break-word;max-height:2.2em;overflow:hidden}
+.ol-count{display:flex;align-items:center;gap:7px;font-size:11.5px;letter-spacing:.12em;color:var(--ol-mut);margin:0 0 12px 8px}
+.ol-count b{font-weight:500;letter-spacing:.12em}
+.ol-enter{display:inline-grid;place-items:center;width:15px;height:15px}
+.ol-enter svg{width:13px;height:13px}
+.ol-ops{display:flex;gap:6px;flex-wrap:wrap;margin:-6px 0 12px 8px}
+.ol-ops span{font:11px ui-monospace,"Cascadia Mono",Consolas,monospace;padding:2px 8px;border-radius:99px;background:var(--ol-pill);color:var(--ol-mut)}
+.ol-list{position:relative;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 2px 90px;display:flex;flex-direction:column;gap:11px;scrollbar-width:thin;scrollbar-color:var(--ol-line) transparent;-webkit-mask-image:linear-gradient(#000 calc(100% - 90px),transparent);mask-image:linear-gradient(#000 calc(100% - 90px),transparent)}
+.ol-list::-webkit-scrollbar{width:6px}.ol-list::-webkit-scrollbar-thumb{background:var(--ol-line);border-radius:6px}
+.ol-card{position:relative;flex:none;padding:14px 16px 15px;border:1px solid var(--ol-line);border-radius:14px;background:var(--ol-card);cursor:pointer;opacity:0;transform:translateY(10px);animation:olCardIn .42s cubic-bezier(.2,.9,.3,1) forwards;transition:background .15s,border-color .15s,box-shadow .2s}
+.ol-card:hover,.ol-card.hl{background:var(--ol-cardh);border-color:var(--ol-mut)}
+.ol-card.act{background:var(--ol-cardh);border-color:var(--ol-ink);box-shadow:0 0 0 3px var(--ol-hlbg)}
+.ol-cm{display:flex;align-items:center;gap:12px;font-size:11.5px;color:var(--ol-mut);margin-bottom:8px;padding-right:46px}
+.ol-cat{font-weight:500}
+.ol-ct{font-size:15px;line-height:1.35;font-weight:500;color:var(--ol-ink);word-break:break-word}
+.ol-cs{margin-top:6px;font-size:12.5px;line-height:1.5;color:var(--ol-mut);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.ol-card mark{background:var(--ol-hlbg);color:inherit;border-radius:3px;padding:0 1px}
+.ol-dots{position:absolute;top:10px;right:11px;height:22px;min-width:38px;border-radius:99px;background:var(--ol-pill);color:var(--ol-ink);font-size:13px;letter-spacing:1px;line-height:1;display:grid;place-items:center;transition:background .15s}
+.ol-dots:hover{background:var(--ol-pill2)}
+.ol-none{padding:18px 4px;color:var(--ol-mut);font-size:13.5px;line-height:1.6}
+.ol-none b{display:block;color:var(--ol-ink);font-size:15px;font-weight:600;margin-bottom:4px;word-break:break-word}
+
+/* popovers */
+.ol-pop{position:fixed;z-index:5;min-width:170px;max-width:280px;padding:6px;border-radius:12px;background:var(--ol-pop);border:1px solid var(--ol-line);box-shadow:var(--ol-shadow);animation:olPop .16s ease}
+.ol-pop button{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border-radius:8px;font-size:12.5px;text-align:left;color:var(--ol-ink)}
+.ol-pop button:hover,.ol-pop button:focus-visible{background:var(--ol-pill);outline:0}
+.ol-pop button.on{font-weight:600}
+.ol-pop button.on::after{content:"";margin-left:auto;width:6px;height:6px;border-radius:50%;background:var(--ol-focus)}
+.ol-pop button.dng{color:#d64545}
+.ol-pop hr{border:0;border-top:1px solid var(--ol-line);margin:5px 4px}
+.ol-pop .ol-ph{padding:6px 10px 3px;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ol-mut)}
+
+/* animated Oblivion logo */
+.ol-logo{height:100%;width:auto;display:block;overflow:visible}
+.ol-w{transform-box:fill-box;transform-origin:50% 50%}
+.ol-g{transform-box:fill-box;transform-origin:50% 50%;animation-fill-mode:both}
+.ol-g path{fill:var(--ol-ink)}
+.ol-s0{stop-color:var(--ol-shine);stop-opacity:0}.ol-s1{stop-color:var(--ol-shine);stop-opacity:.95}
+.ol-g0{animation:olHat .95s cubic-bezier(.22,1.5,.4,1) .1s both}
+.ol-g1{animation:olRing .85s cubic-bezier(.22,1.4,.4,1) .0s both}
+.ol-g2,.ol-g3,.ol-g4,.ol-g6,.ol-g7,.ol-g8,.ol-g9{animation:olRise .6s cubic-bezier(.2,1.3,.4,1) both}
+.ol-g5{animation:olSlash .7s cubic-bezier(.2,1.4,.4,1) .62s both}
+.ol-g2{animation-delay:.38s}.ol-g3{animation-delay:.45s}.ol-g4{animation-delay:.52s}.ol-g6{animation-delay:.7s}.ol-g7{animation-delay:.77s}.ol-g8{animation-delay:.84s}.ol-g9{animation-delay:.91s}
+.ol-w0{animation:olFloat 5.2s ease-in-out 1.3s infinite}
+.ol-w1{animation:olBreath 6.5s ease-in-out 1.6s infinite}
+.ol-sweep{animation:olSweep 6.5s ease-in-out 1.9s infinite}
+.ol-logo:hover .ol-w0{animation:olBob .35s ease-in-out infinite alternate}
+.ol-logo.busy .ol-w0{animation:olBob .42s ease-in-out infinite alternate}
+.ol-logo.busy .ol-w1{animation:olThink .9s ease-in-out infinite}
+.ol-logo.busy .ol-sweep{animation-duration:1.1s;animation-delay:0s}
+.ol-logo.busy .ol-w2,.ol-logo.busy .ol-w3,.ol-logo.busy .ol-w4,.ol-logo.busy .ol-w5,.ol-logo.busy .ol-w6,.ol-logo.busy .ol-w7,.ol-logo.busy .ol-w8,.ol-logo.busy .ol-w9{animation:olWave .8s ease-in-out infinite}
+.ol-logo.busy .ol-w3{animation-delay:.08s}.ol-logo.busy .ol-w4{animation-delay:.16s}.ol-logo.busy .ol-w5{animation-delay:.24s}.ol-logo.busy .ol-w6{animation-delay:.32s}.ol-logo.busy .ol-w7{animation-delay:.4s}.ol-logo.busy .ol-w8{animation-delay:.48s}.ol-logo.busy .ol-w9{animation-delay:.56s}
+@keyframes olHat{0%{opacity:0;transform:translateY(-120%) scaleY(.5)}55%{opacity:1;transform:translateY(10%) scaleY(1.06)}100%{opacity:1;transform:none}}
+@keyframes olRing{0%{opacity:0;transform:scale(.25)}60%{opacity:1;transform:scale(1.07)}100%{opacity:1;transform:none}}
+@keyframes olRise{0%{opacity:0;transform:translateY(70%) scaleY(1.25)}60%{opacity:1;transform:translateY(-6%)}100%{opacity:1;transform:none}}
+@keyframes olSlash{0%{opacity:0;transform:translateY(-90%) rotate(-28deg)}60%{opacity:1;transform:translateY(6%) rotate(5deg)}100%{opacity:1;transform:none}}
+@keyframes olFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-5%)}}
+@keyframes olBreath{0%,100%{transform:scale(1)}50%{transform:scale(1.018)}}
+@keyframes olSweep{0%,45%{transform:translateX(0)}100%{transform:translateX(1700px)}}
+@keyframes olBob{from{transform:translateY(0)}to{transform:translateY(-9%)}}
+@keyframes olThink{0%,100%{transform:scale(1)}50%{transform:scale(1.045)}}
+@keyframes olWave{0%,100%{transform:translateY(0)}50%{transform:translateY(-7%)}}
+@keyframes olCardIn{to{opacity:1;transform:none}}
+@keyframes olPop{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+
+/* responsive */
+@media (max-width:980px){
+ .ol-stage{grid-template-columns:1fr;grid-template-rows:200px minmax(0,1fr);padding:0 5.2vw}
+ .ol-side{grid-row:2}
+ .ol-resb{padding-top:6px}.ol-qh{font-size:26px;margin-bottom:12px}
+ .ol-idleb{top:0;transform:none}.obls.res .ol-idleb{transform:translateY(-14px)}
+ .ol-brand{display:none}.ol-field{width:100%}.ol-right{flex:1 1 auto}.ol-nav{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+ .ol-g,.ol-w,.ol-sweep,.ol-card,.obls,.ol-top{animation:none!important;transition:none!important}
+ .ol-card{opacity:1;transform:none}.ol-top{opacity:1;transform:none}
+}
+
+/* host skin: every inline search box in Angra shares the same focus language */
+#psq,#sq,.psearch input,.fl input,.sxctl input{border-radius:8px!important;border:1.6px solid transparent!important;transition:border-color .15s,box-shadow .2s}
+#psq:focus,#sq:focus,.psearch input:focus,.fl input:focus,.sxctl input:focus{border-color:#1f5fb4!important;box-shadow:0 0 0 4px rgba(31,95,180,.16)}
+.sbox{transition:box-shadow .2s,border-color .15s}
+.sbox:focus-within{box-shadow:0 0 0 2px #1f5fb4;border-radius:8px}
+"""
+
+OBL_SEARCH_JS = r"""
+/* ===== OBLIVION SEARCH core: animated logo, tile ring, result graph, ranked results ===== */
+(function(){
+'use strict';
+if(window.OblSearch)return;
+var LOGO={"w": 1118, "h": 510, "g": [{"n": "hat", "d": "M0 85l0 5l2 1l11 23l2 2l12 24l6 -1l5 -3l7 -2l7 -4l7 -2l9 -5l7 -2l7 -4l2 0l5 -3l2 0l9 -5l2 0l5 -3l2 0l9 -5l2 0l5 -3l2 0l7 -4l2 0l7 -4l2 0l9 -5l2 0l16 -8l2 0l5 -3l2 0l7 -4l2 0l5 -3l2 0l6 -3l2 0l10 5l2 0l3 2l2 0l3 2l7 2l7 4l2 0l10 5l2 0l18 9l2 0l5 3l2 0l18 9l2 0l18 9l2 0l18 9l2 0l35 17l3 0l1 -3l2 -2l6 -13l2 -2l10 -21l2 -2l4 -8l0 -3l-3 -2l-7 -2l-12 -6l-2 0l-17 -8l-2 0l-5 -3l-2 0l-7 -4l-7 -2l-5 -3l-2 0l-5 -3l-2 0l-5 -3l-2 0l-5 -3l-2 0l-19 -9l-7 -2l-7 -4l-2 0l-5 -3l-2 0l-5 -3l-2 0l-7 -4l-2 0l-5 -3l-7 -2l-7 -4l-2 0l-17 -8l-2 0l-5 -3l-2 0l-2 -2l-5 0l-4 3l-2 0l-3 2l-2 0l-3 2l-2 0l-3 2l-2 0l-3 2l-2 0l-3 2l-7 2l-5 3l-7 2l-12 6l-10 3l-7 4l-7 2l-19 9l-7 2l-5 3l-2 0l-5 3l-2 0l-5 3l-2 0l-10 5l-7 2l-7 4l-7 2l-7 4l-2 0l-5 3l-7 2l-9 5l-2 0l-5 3z", "b": [0, 0, 406, 141]}, {"n": "ring", "d": "M181 125l-1 1l-12 1l-1 1l-4 0l-1 1l-15 3l-1 1l-5 1l-3 2l-5 1l-3 2l-2 0l-20 10l-5 4l-3 1l-9 6l-14 12l-1 0l-24 25l-3 5l-4 4l-10 15l-2 5l-2 2l-8 16l0 2l-3 5l0 2l-2 3l0 2l-3 7l0 3l-3 8l-1 9l-1 1l-1 15l-1 1l0 30l1 1l0 9l1 1l0 6l1 1l1 9l2 4l0 3l2 4l1 6l2 3l3 10l12 23l8 12l3 3l2 4l10 11l0 1l18 18l1 0l10 9l23 15l18 9l2 0l8 4l2 0l7 3l3 0l4 2l3 0l5 2l4 0l1 1l11 1l4 2l43 0l5 -2l5 0l1 -1l9 -1l1 -1l7 -1l4 -2l3 0l1 -1l8 -2l3 -2l7 -2l20 -10l5 -4l3 -1l9 -6l4 -4l5 -3l26 -25l0 -1l11 -13l13 -20l8 -16l0 -2l3 -5l1 -5l2 -3l0 -3l2 -4l0 -3l2 -4l0 -4l2 -5l1 -14l1 -1l0 -15l1 -1l0 -7l-1 -1l0 -17l-1 -1l-1 -13l-1 -1l0 -4l-1 -1l-3 -15l-1 -1l-2 -8l-2 -3l0 -2l-2 -3l0 -2l-6 -12l-2 -2l-2 -5l-6 -8l-3 -6l-15 -18l0 -1l-26 -25l-12 -9l-3 -1l-8 -6l-9 -4l-2 -2l-6 -3l-2 0l-5 -3l-7 -2l-3 -2l-3 0l-10 -4l-8 -1l-1 -1l-4 0l-1 -1l-4 0l-1 -1l-19 -1l-1 -1l-21 0l-1 1zM177 181l17 -1l1 -1l17 0l1 1l8 0l1 1l11 1l1 1l11 2l1 1l5 1l3 2l2 0l7 4l2 0l4 2l10 7l3 1l13 11l1 0l11 11l15 20l11 22l0 2l4 10l0 3l2 5l0 4l1 1l0 6l1 1l0 11l1 1l0 12l-1 1l0 11l-1 1l-1 11l-1 1l-1 7l-1 1l-3 11l-2 3l0 2l-13 23l-11 13l0 1l-12 12l-1 0l-5 5l-11 8l-3 1l-7 5l-11 5l-2 0l-5 3l-2 0l-4 2l-3 0l-1 1l-3 0l-1 1l-3 0l-1 1l-4 0l-1 1l-29 2l-1 -1l-11 0l-1 -1l-12 -1l-1 -1l-7 -1l-1 -1l-6 -1l-3 -2l-5 -1l-23 -12l-3 -3l-8 -5l-7 -7l-1 0l-14 -15l-6 -8l-13 -22l0 -2l-3 -5l-1 -5l-2 -3l0 -3l-2 -4l-1 -8l-1 -1l-1 -13l-1 -1l0 -24l1 -1l1 -13l1 -1l2 -11l1 -1l1 -5l2 -3l0 -2l2 -3l0 -2l13 -23l10 -12l0 -1l15 -15l18 -13l13 -7l2 0l10 -5l2 0l4 -2l3 0l4 -2l8 -1z", "b": [8, 124, 390, 386]}, {"n": "b", "d": "M420 241l0 147l19 0l1 1l1 -1l13 0l0 -5l2 -2l12 7l2 0l4 2l4 0l1 1l10 0l1 -1l4 0l1 -1l3 0l10 -4l7 -5l7 -7l8 -14l0 -2l2 -4l0 -3l1 -1l0 -4l1 -1l0 -19l-1 -1l0 -4l-1 -1l0 -3l-1 -1l-1 -5l-4 -8l-6 -8l-8 -7l-9 -5l-2 0l-4 -2l-3 0l-1 -1l-16 0l-1 1l-4 0l-16 8l-1 -1l0 -44l-1 -2l-5 0l-1 -1l-23 0l-1 1zM474 308l10 1l6 3l6 6l4 10l0 13l-4 9l-6 6l-9 4l-8 0l-8 -3l-7 -7l-4 -10l0 -12l4 -10l6 -6z", "b": [420, 240, 115, 152]}, {"n": "l", "d": "M544 241l-1 2l0 144l5 2l2 -1l27 0l0 -8l1 -1l0 -23l-1 -1l0 -7l1 -1l0 -92l-1 -1l0 -5l1 -1l0 -2l-1 -1l0 -4l-14 0l-1 -1l-12 0l-1 1z", "b": [543, 240, 36, 150]}, {"n": "i", "d": "M604 237l-5 2l-5 4l-3 6l-1 8l3 8l5 5l7 3l8 0l7 -3l4 -4l3 -6l0 -11l-4 -7l-8 -5zM593 282l-1 1l0 6l-1 1l0 14l1 1l0 6l-1 1l0 74l1 2l3 0l1 1l4 0l1 -1l24 0l1 -1l0 -104l-1 -1z", "b": [590, 237, 38, 153]}, {"n": "slash", "d": "M724 230l-32 0l-2 2l-1 6l-7 19l0 3l-8 22l0 3l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-8 22l0 3l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-1 1l0 2l-8 22l0 3l-1 1l0 2l-8 22l0 3l7 1l1 -1l25 0l1 -1l5 -16l1 -1l0 -2l1 -1l0 -2l1 -1l0 -3l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l8 -22l0 -3l1 -1l6 -20l2 -3l0 -2l2 -4l0 -3l3 -6l1 -6l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l1 -1l0 -2l8 -22l0 -3l3 -8l0 -2z", "b": [632, 230, 94, 186]}, {"n": "v", "d": "M721 282l0 3l2 3l0 2l7 14l0 2l2 3l0 2l2 3l2 7l3 5l0 2l2 3l0 2l2 3l2 7l4 7l0 2l2 3l0 2l2 3l0 2l5 10l0 2l2 3l0 2l2 3l0 2l2 4l13 0l1 1l7 0l1 -1l6 0l1 1l2 0l2 -1l2 -4l0 -2l2 -3l0 -2l2 -3l0 -2l2 -3l0 -2l3 -5l0 -2l4 -8l0 -2l3 -5l2 -7l3 -5l2 -7l3 -5l0 -2l3 -5l2 -7l3 -5l0 -2l8 -17l-1 -1l-34 0l-3 5l-1 5l-2 3l-2 8l-6 13l-1 5l-2 3l-1 5l-2 3l-1 5l-2 3l0 2l-2 2l-2 -2l-3 -11l-2 -3l-1 -5l-2 -3l-2 -8l-4 -8l0 -2l-1 -1l-1 -5l-2 -3l0 -2l-2 -3l-1 -5l-1 -1z", "b": [721, 282, 121, 108]}, {"n": "i", "d": "M865 236l-1 1l-3 0l-5 2l-5 5l-3 6l0 9l3 7l4 4l7 3l9 0l6 -3l5 -5l2 -4l1 -8l-1 -1l0 -4l-2 -4l-4 -4l-6 -3zM850 282l-1 1l0 104l1 1l4 0l1 1l3 0l1 -1l12 0l1 1l11 -1l1 -2l0 -102l-1 -2z", "b": [848, 236, 38, 154]}, {"n": "o", "d": "M940 280l-1 1l-8 1l-12 5l-6 4l-11 11l-7 13l-1 6l-1 1l0 4l-1 1l0 16l1 1l1 8l4 10l6 9l7 7l7 5l14 6l10 1l1 1l11 0l1 -1l4 0l1 -1l4 0l1 -1l5 -1l10 -5l7 -5l6 -6l6 -9l5 -12l0 -3l1 -1l0 -8l1 -1l0 -2l-1 -1l0 -10l-1 -1l0 -3l-1 -1l-1 -5l-7 -12l-14 -13l-7 -4l-2 0l-3 -2l-7 -1l-1 -1l-4 0l-1 -1zM943 311l11 0l7 3l6 6l4 8l1 9l-1 1l-1 7l-4 7l-3 3l-7 4l-11 1l-1 -1l-5 -1l-9 -8l-4 -9l0 -11l3 -8l6 -7z", "b": [892, 280, 115, 112]}, {"n": "n", "d": "M1103 287l-8 -5l-6 -1l-1 -1l-4 0l-1 -1l-10 0l-1 1l-5 0l-13 6l-3 3l-2 -1l0 -4l-1 -2l-32 0l-1 1l0 105l2 1l3 0l1 -1l14 0l1 1l3 0l1 -1l8 0l0 -59l1 -1l0 -4l2 -5l4 -5l3 -2l6 -1l1 -1l7 1l4 2l4 5l1 5l1 1l0 63l3 2l1 -1l31 0l0 -73l-2 -4l0 -3l-1 -1l-2 -8l-4 -7z", "b": [1015, 279, 103, 111]}]};
+var D=document;
+var $=function(s,r){return (r||D).querySelector(s)};
+var mk=function(t,c,h){var e=D.createElement(t);if(c)e.className=c;if(h!=null)e.innerHTML=h;return e};
+var esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
+var LSget=function(k,d){try{var v=localStorage.getItem(k);return v==null?d:v}catch(e){return d}};
+var LSset=function(k,v){try{localStorage.setItem(k,v)}catch(e){}};
+var clamp=function(x,a,b){return x<a?(a||0):x>(b==null?1:b)?(b==null?1:b):x};
+var cl01=function(x){return x<0?0:x>1?1:x};
+var ease=function(x){x=cl01(x);return x*x*(3-2*x)};
+var backOut=function(x){x=cl01(x);var c=1.70158;return 1+(c+1)*Math.pow(x-1,3)+c*Math.pow(x-1,2)};
+
+var T={
+ en:{search:'Search…',searching:'Searching for',browsing:'Browsing',results:'RESULTS',result:'RESULT',top:'Top searches',recent:'Recent',tryit:'Operators',none:'No results for',noneHint:'Check the spelling, remove an operator or a filter, or try a broader word.',open:'Open',copy:'Copy title',copied:'Copied',clear:'Clear recent searches',theme:'Theme',light:'Light',dark:'Dark',auto:'Auto',close:'Close (Esc)',menu:'Menu',all:'All',keys:'↑ ↓ navigate · ⏎ open · Tab filter · Esc close'},
+ fa:{search:'جستجو…',searching:'جستجوی',browsing:'مرور',results:'نتیجه',result:'نتیجه',top:'پرجستجوها',recent:'اخیر',tryit:'عملگرها',none:'نتیجه‌ای پیدا نشد برای',noneHint:'املا را بررسی کنید، عملگر یا فیلتر را بردارید یا کلمهٔ کلی‌تری بزنید.',open:'باز کردن',copy:'کپی عنوان',copied:'کپی شد',clear:'پاک کردن جستجوهای اخیر',theme:'پوسته',light:'روشن',dark:'تیره',auto:'خودکار',close:'بستن (Esc)',menu:'منو',all:'همه',keys:'↑ ↓ پیمایش · ⏎ باز کردن · Tab فیلتر · Esc بستن'}
+};
+var ICON={
+ search:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.5 10.5 14 14"/></svg>',
+ x:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>',
+ menu:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 5.2h10M3 8h6.5M3 10.8h10"/></svg>',
+ chev:'<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.6 5 6.6 8 3.6"/></svg>',
+ enter:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3.5v4.2a1.6 1.6 0 0 1-1.6 1.6H3.5M6 6.6 3.2 9.3 6 12"/></svg>'
+};
+
+/* ---------- text helpers ---------- */
+function norm(s){return String(s==null?'':s).toLowerCase().replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\u064B-\u065F\u0670\u200c\u200d]/g,'').replace(/[٠-٩]/g,function(d){return d.charCodeAt(0)-1632}).replace(/[۰-۹]/g,function(d){return d.charCodeAt(0)-1776})}
+function subseq(k,t){var p=0;for(var i=0;i<k.length;i++){var j=t.indexOf(k[i],p);if(j<0)return false;p=j+1}return true}
+function hash(s){s=String(s);var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function rnd(seed){var s=(seed>>>0)||1;return function(){s^=s<<13;s>>>=0;s^=s>>>17;s^=s<<5;s>>>=0;return s/4294967296}}
+function tokRe(q){var toks=norm(q).split(/\s+/).filter(Boolean).map(function(t){return t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/ی/g,'[یي]').replace(/ک/g,'[کك]')});return toks.length?new RegExp('('+toks.join('|')+')','gi'):null}
+function hl(text,q){var s=esc(text),re=tokRe(q);if(!re)return s;return s.replace(re,'<mark>$1</mark>')}
+function plain(s){return String(s||'').replace(/```[a-z0-9]*\n?/gi,' ').replace(/[#*_>`|]+/g,' ').replace(/\s+/g,' ').trim()}
+function snip(body,q){body=plain(body);if(!body)return '';var toks=norm(q).split(/\s+/).filter(Boolean);var nb=norm(body),at=-1;
+ for(var i=0;i<toks.length;i++){var k=nb.indexOf(toks[i]);if(k>=0&&(at<0||k<at))at=k}
+ if(at<0)return body.length>150?body.slice(0,150)+'…':body;
+ var a=Math.max(0,at-55),b=Math.min(body.length,at+105);return (a>0?'…':'')+body.slice(a,b)+(b<body.length?'…':'')}
+function rank(rows,q,get){var toks=norm(q).split(/\s+/).filter(Boolean),out=[];
+ for(var n=0;n<rows.length;n++){var r=rows[n],f=get(r),t=norm(f.t||''),x=norm(f.x||''),b=norm(f.b||''),s=0,ok=true;
+  if(toks.length){for(var i=0;i<toks.length;i++){var k=toks[i],m=0;
+    if(t===k)m=120;else if(t.indexOf(k)===0)m=90;else{var p=t.indexOf(k);if(p>=0)m=(p===0||/[\s\-_.\/:·]/.test(t[p-1]))?70:50}
+    if(!m&&x.indexOf(k)>=0)m=30;if(!m&&b.indexOf(k)>=0)m=14;if(!m&&k.length>=2&&k.length<=24&&subseq(k,t))m=6;
+    if(!m){ok=false;break}s+=m}}
+  else s=1;
+  if(!ok)continue;
+  if(r.ts)s+=Math.max(0,10-(Date.now()-r.ts)/864e5*.25);
+  out.push({r:r,s:s,b:f.b||''})}
+ out.sort(function(a,c){return c.s-a.s});return out}
+function fmtDate(ts,lang){if(!ts)return '';var d=new Date(ts);if(isNaN(d))return '';try{return d.toLocaleDateString(lang==='fa'?'fa-IR':'en-US',{month:'short',day:'numeric',year:'numeric'})}catch(e){return d.toDateString()}}
+
+/* ---------- animated logo ---------- */
+var lid=0;
+function logoSVG(){var id='olc'+(++lid);
+ var paths=LOGO.g.map(function(g){return '<path d="'+g.d+'" fill-rule="evenodd"/>'}).join('');
+ var gs=LOGO.g.map(function(g,i){return '<g class="ol-w ol-w'+i+'"><g class="ol-g ol-g'+i+'"><path d="'+g.d+'" fill-rule="evenodd"/></g></g>'}).join('');
+ return '<svg class="ol-logo" viewBox="0 0 '+LOGO.w+' '+LOGO.h+'" role="img" aria-label="Oblivion"><defs><clipPath id="'+id+'">'+paths+'</clipPath><linearGradient id="'+id+'g" x1="0" x2="1" y1="0" y2="0"><stop offset="0" class="ol-s0"/><stop offset=".5" class="ol-s1"/><stop offset="1" class="ol-s0"/></linearGradient></defs>'+gs+'<g clip-path="url(#'+id+')"><g transform="skewX(-18)"><rect class="ol-sweep" x="-300" y="-20" width="240" height="'+(LOGO.h+40)+'" fill="url(#'+id+'g)"/></g></g></svg>'}
+var P2=null;
+function mark(ctx,x,y,s,col){ /* the O-hat glyph, s = height */
+ if(!P2)P2=LOGO.g.slice(0,2).map(function(g){return new Path2D(g.d)});
+ var k=s/510;ctx.save();ctx.translate(x,y);ctx.scale(k,k);ctx.translate(-203,-255);ctx.fillStyle=col;
+ ctx.fill(P2[0],'evenodd');ctx.fill(P2[1],'evenodd');ctx.restore()}
+
+/* ---------- tile art ---------- */
+var ART={chat:['#6f9fd0','#3c6aa6'],msg:['#8db4dc','#5f93c9'],cmd:['#68794f','#38502a'],set:['#c9c6e0','#8f8cc0'],model:['#d9826a','#b4553d'],agent:['#7e70c6','#5448a0'],file:['#e4dcc4','#c5b88f'],sec:['#d64545','#8e2222'],find:['#e8833a','#b45a18'],proj:['#33b690','#1e7f63'],tool:['#2a2a2a','#0e0e0e'],ent:['#f0d34c','#c9a91c'],skill:['#7e70c6','#4f4399'],mcp:['#5f93c9','#2f5f9c'],mode:['#56693f','#2b4220'],ws:['#d3dcd6','#98aba1'],art:['#f0d34c','#d9826a'],crit:['#d64545','#8e2222'],high:['#e8833a','#b45a18'],med:['#e2b53b','#b0861c'],low:['#6f9fd0','#3c6aa6'],info:['#9fb0b8','#6a7f89']};
+function glyph(g,tile,cx,cy,s){g.save();g.translate(cx,cy);g.strokeStyle='rgba(255,255,255,.95)';g.fillStyle='rgba(255,255,255,.95)';g.lineWidth=1.7;g.lineCap='round';g.lineJoin='round';var h=s/2;g.beginPath();
+ switch(tile){
+  case 'chat':case 'msg':g.moveTo(-h,-h*.7);g.lineTo(h,-h*.7);g.lineTo(h,h*.45);g.lineTo(-h*.1,h*.45);g.lineTo(-h*.6,h*.95);g.lineTo(-h*.55,h*.45);g.lineTo(-h,h*.45);g.closePath();g.stroke();break;
+  case 'cmd':case 'tool':g.moveTo(-h*.7,-h*.55);g.lineTo(-h*.1,0);g.lineTo(-h*.7,h*.55);g.moveTo(h*.1,h*.6);g.lineTo(h*.8,h*.6);g.stroke();break;
+  case 'sec':case 'crit':case 'high':case 'med':case 'low':case 'info':g.moveTo(0,-h);g.lineTo(h*.85,-h*.6);g.lineTo(h*.7,h*.35);g.lineTo(0,h);g.lineTo(-h*.7,h*.35);g.lineTo(-h*.85,-h*.6);g.closePath();g.stroke();break;
+  case 'find':g.arc(0,h*.1,h*.5,0,6.283);g.moveTo(-h*.9,-h*.2);g.lineTo(-h*.5,0);g.moveTo(h*.9,-h*.2);g.lineTo(h*.5,0);g.moveTo(0,-h*.4);g.lineTo(0,-h*.9);g.stroke();break;
+  case 'proj':case 'ws':g.moveTo(-h,-h*.5);g.lineTo(-h*.3,-h*.5);g.lineTo(0,-h*.2);g.lineTo(h,-h*.2);g.lineTo(h,h*.7);g.lineTo(-h,h*.7);g.closePath();g.stroke();break;
+  case 'set':case 'mode':g.arc(0,0,h*.35,0,6.283);for(var i=0;i<8;i++){var a=i*Math.PI/4;g.moveTo(Math.cos(a)*h*.55,Math.sin(a)*h*.55);g.lineTo(Math.cos(a)*h*.9,Math.sin(a)*h*.9)}g.stroke();break;
+  case 'model':case 'agent':g.arc(0,0,h*.85,0,6.283);g.moveTo(-h*.3,-h*.1);g.arc(-h*.3,-h*.1,.5,0,6.283);g.moveTo(h*.3,-h*.1);g.arc(h*.3,-h*.1,.5,0,6.283);g.moveTo(-h*.35,h*.3);g.quadraticCurveTo(0,h*.6,h*.35,h*.3);g.stroke();break;
+  case 'file':case 'art':g.moveTo(-h*.6,-h);g.lineTo(h*.2,-h);g.lineTo(h*.7,-h*.4);g.lineTo(h*.7,h);g.lineTo(-h*.6,h);g.closePath();g.moveTo(-h*.3,h*.1);g.lineTo(h*.4,h*.1);g.moveTo(-h*.3,h*.5);g.lineTo(h*.4,h*.5);g.stroke();break;
+  default:g.arc(0,0,h*.7,0,6.283);g.stroke();g.beginPath();g.arc(0,0,h*.2,0,6.283);g.fill()}
+ g.restore()}
+var NW=62,NH=52;
+function makeArt(item,dpr){var k=ART[item.tile]||ART.chat,c=D.createElement('canvas');c.width=Math.round(NW*dpr);c.height=Math.round(NH*dpr);var g=c.getContext('2d');g.scale(dpr,dpr);
+ var gr=g.createLinearGradient(0,0,NW,NH);gr.addColorStop(0,k[0]);gr.addColorStop(1,k[1]);g.fillStyle=gr;g.fillRect(0,0,NW,NH);
+ var R=rnd(hash(item.id||item.title||'x'));g.globalAlpha=.28;g.fillStyle='#fff';
+ for(var i=0;i<3;i++){var x=R()*NW,y=R()*NH,r=6+R()*15;if(R()<.5){g.beginPath();g.arc(x,y,r,0,6.283);g.fill()}else g.fillRect(x-r,y-r*.45,r*2,r*.9)}
+ g.globalAlpha=1;glyph(g,item.tile,NW/2,NH/2,17);return c}
+
+/* ---------- engine state ---------- */
+var E={cfg:null,root:null,open:false,q:'',raw:'',scope:null,sub:null,ops:{},items:[],act:-1,hl:-1,ring:[],nodes:[],gone:[],edges:[],mix:0,target:0,t:0,age:0,last:0,raf:0,mx:-1e4,my:-1e4,W:0,H:0,dpr:1,hover:null,hoverTile:null,tok:0,timer:0,busyT:0,prev:null,ink:'20,20,19',bg:'#faf9f5',still:false};
+var mq=null;try{mq=matchMedia('(prefers-reduced-motion: reduce)')}catch(e){}
+var lang=function(){var l=E.cfg&&E.cfg.lang?E.cfg.lang():'en';return l==='fa'?'fa':'en'};
+var tx=function(k){return (T[lang()]||T.en)[k]||T.en[k]||k};
+var L=function(o){return o==null?'':(typeof o==='string'?o:(o[lang()]||o.en||''))};
+
+/* ---------- DOM ---------- */
+function build(){
+ var r=mk('div','obls');r.setAttribute('role','dialog');r.setAttribute('aria-modal','true');r.setAttribute('aria-label','Search');
+ r.innerHTML='<header class="ol-top"><nav class="ol-nav"></nav><div class="ol-brand"></div><div class="ol-right"><label class="ol-field">'+ICON.search+'<input class="ol-in" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="olList"></label><button class="ol-x" type="button">'+ICON.x+'</button><button class="ol-menu" type="button" aria-haspopup="menu">'+ICON.menu+'</button></div></header>'
+ +'<main class="ol-stage"><div class="ol-cv"><canvas class="ol-canvas" tabindex="-1"></canvas><div class="ol-tip"></div></div><aside class="ol-side"><section class="ol-idleb"></section><section class="ol-resb"><p class="ol-searching"></p><h2 class="ol-qh" dir="auto"></h2><div class="ol-count"></div><div class="ol-ops"></div><div class="ol-list" id="olList" role="listbox"></div></section></aside></main>';
+ D.body.appendChild(r);E.root=r;
+ E.in=$('.ol-in',r);E.nav=$('.ol-nav',r);E.brand=$('.ol-brand',r);E.cv=$('.ol-canvas',r);E.ctx=E.cv.getContext('2d');E.tip=$('.ol-tip',r);E.idle=$('.ol-idleb',r);E.list=$('.ol-list',r);
+ E.in.addEventListener('input',function(){schedule()});
+ $('.ol-x',r).addEventListener('click',function(){close()});
+ $('.ol-menu',r).addEventListener('click',function(ev){ev.stopPropagation();menuPop(ev.currentTarget)});
+ r.addEventListener('mousedown',function(ev){if(!ev.target.closest('.ol-pop'))popClose()});
+ var cv=E.cv;
+ cv.addEventListener('pointermove',function(ev){var b=cv.getBoundingClientRect();E.mx=ev.clientX-b.left;E.my=ev.clientY-b.top});
+ cv.addEventListener('pointerleave',function(){E.mx=E.my=-1e4});
+ cv.addEventListener('click',function(){
+  if(E.hover){var i=E.items.indexOf(E.hover.item);if(i>=0)openItem(i);return}
+  if(E.hoverTile&&E.hoverTile.item){var it=E.hoverTile.item;it.__ring=true;pushRecent();close(true);setTimeout(function(){safe(it)},30);return}
+  E.in.focus()});
+ window.addEventListener('resize',function(){if(E.open)resize()});
+ D.addEventListener('visibilitychange',function(){if(E.open&&!D.hidden&&!E.raf){E.last=0;E.raf=requestAnimationFrame(frame)}});
+}
+function safe(it){try{var r=it.run&&it.run(it);if(r&&r.catch)r.catch(function(e){console.warn(e)})}catch(e){console.warn(e)}}
+
+/* ---------- nav pills ---------- */
+function renderNav(){var cfg=E.cfg;E.nav.innerHTML='';
+ (cfg.scopes||[]).forEach(function(s){var sel=E.scope===s.id,lab=L(s.label);
+  if(sel&&E.sub&&s.sub){var sb=s.sub.filter(function(x){return x.id===E.sub})[0];if(sb)lab+=' · '+L(sb.label)}
+  var b=mk('button','ol-pill'+(sel?' sel':''),esc(lab)+(s.sub?ICON.chev:''));b.type='button';
+  b.addEventListener('click',function(ev){ev.stopPropagation();if(s.sub)subPop(b,s);else{setScope(sel?null:s.id,null)}});
+  E.nav.appendChild(b)})}
+function setScope(id,sub){E.scope=id;E.sub=sub;renderNav();schedule(true);E.in.focus()}
+function subPop(btn,s){popClose();var p=mk('div','ol-pop');p.setAttribute('role','menu');
+ var all=mk('button',E.scope===s.id&&!E.sub?'on':'',esc(tx('all')+' · '+L(s.label)));all.type='button';all.onclick=function(){popClose();setScope(E.scope===s.id&&!E.sub?null:s.id,null)};p.appendChild(all);
+ s.sub.forEach(function(x){var b=mk('button',E.scope===s.id&&E.sub===x.id?'on':'',esc(L(x.label)));b.type='button';b.onclick=function(){popClose();setScope(s.id,x.id)};p.appendChild(b)});
+ placePop(p,btn)}
+function placePop(p,anchor,right){E.root.appendChild(p);var a=anchor.getBoundingClientRect(),w=p.offsetWidth;var x=right?a.right-w:a.left;x=Math.max(8,Math.min(innerWidth-w-8,x));p.style.left=x+'px';p.style.top=(a.bottom+6)+'px';E.pop=p;var f=p.querySelector('button');if(f)f.focus()}
+function popClose(){if(E.pop){E.pop.remove();E.pop=null;return true}return false}
+function menuPop(btn){popClose();var p=mk('div','ol-pop');p.setAttribute('role','menu');var pref=LSget('obl_search_theme','light');
+ p.appendChild(mk('div','ol-ph',esc(tx('theme'))));
+ [['light','light'],['dark','dark'],['auto','auto']].forEach(function(a){var b=mk('button',pref===a[0]?'on':'',esc(tx(a[1])));b.type='button';b.onclick=function(){LSset('obl_search_theme',a[0]);applyTheme();popClose()};p.appendChild(b)});
+ p.appendChild(mk('hr'));
+ var c=mk('button','',esc(tx('clear')));c.type='button';c.onclick=function(){LSset(histKey(),'[]');popClose();renderIdle()};p.appendChild(c);
+ placePop(p,btn,true)}
+function itemPop(btn,idx){popClose();var it=E.items[idx];if(!it)return;var p=mk('div','ol-pop');p.setAttribute('role','menu');
+ var o=mk('button','',esc(tx('open')));o.type='button';o.onclick=function(){popClose();openItem(idx)};p.appendChild(o);
+ var c=mk('button','',esc(tx('copy')));c.type='button';c.onclick=function(){popClose();copy(it.title)};p.appendChild(c);
+ var acts=(it.actions||[]).concat(E.cfg.actions?(E.cfg.actions(it)||[]):[]);
+ if(acts.length)p.appendChild(mk('hr'));
+ acts.forEach(function(a){var b=mk('button',a.danger?'dng':'',esc(L(a.label)));b.type='button';b.onclick=function(){popClose();Promise.resolve().then(function(){return a.run(it)}).then(function(){if(a.refresh!==false)search()}).catch(function(e){console.warn(e)})};p.appendChild(b)});
+ placePop(p,btn,true)}
+function copy(t){try{navigator.clipboard.writeText(String(t))}catch(e){var a=D.createElement('textarea');a.value=t;D.body.appendChild(a);a.select();try{D.execCommand('copy')}catch(_){}a.remove()}}
+
+/* ---------- theme ---------- */
+function applyTheme(){var pref=LSget('obl_search_theme','light'),th=pref;
+ if(pref==='auto'){var dk=false;try{dk=E.cfg&&E.cfg.dark?E.cfg.dark():matchMedia('(prefers-color-scheme: dark)').matches}catch(e){}th=dk?'dark':'light'}
+ E.root.dataset.th=th;E.ink=th==='dark'?'242,239,230':'20,20,19';E.bg=th==='dark'?'#0c0c0d':'#faf9f5';E.inkHex=th==='dark'?'#f2efe6':'#141413'}
+
+/* ---------- recent / idle ---------- */
+function histKey(){return 'obl_hist_'+(E.cfg.host||'app')}
+function recent(){try{return JSON.parse(LSget(histKey(),'[]'))||[]}catch(e){return[]}}
+function pushRecent(){var q=(E.raw||'').trim();if(q.length<2)return;var a=recent().filter(function(x){return x!==q});a.unshift(q);LSset(histKey(),JSON.stringify(a.slice(0,6)))}
+function renderIdle(){var cfg=E.cfg,h='';
+ h+='<h3 class="ol-h">'+esc(tx('top'))+'</h3><div class="ol-chips" data-k="top"></div>';
+ var rc=recent();if(rc.length)h+='<div class="ol-sub"><h3 class="ol-h">'+esc(tx('recent'))+'</h3><div class="ol-chips row" data-k="rec"></div></div>';
+ if(cfg.ops&&cfg.ops.length)h+='<div class="ol-sub"><h3 class="ol-h">'+esc(tx('tryit'))+'</h3><div class="ol-chips row" data-k="ops"></div></div>';
+ h+='<div class="ol-keys">'+esc(tx('keys'))+'</div>';
+ E.idle.innerHTML=h;
+ var top=$('[data-k=top]',E.idle);(cfg.top||[]).forEach(function(t){var b=mk('button','ol-chip',esc(L(t.label)));b.type='button';b.onclick=function(){setQuery(t.q!=null?t.q:L(t.label))};top.appendChild(b)});
+ var rec=$('[data-k=rec]',E.idle);if(rec)rc.forEach(function(q){var b=mk('button','ol-chip',esc(q));b.type='button';b.onclick=function(){setQuery(q)};rec.appendChild(b)});
+ var ops=$('[data-k=ops]',E.idle);if(ops)(cfg.hints||cfg.ops.map(function(o){return o+':'})).forEach(function(o){var b=mk('button','ol-chip op',esc(o));b.type='button';b.onclick=function(){var v=E.in.value;setQuery((v&&!/\s$/.test(v)?v+' ':v)+o)};ops.appendChild(b)})}
+function setQuery(q){E.in.value=q;E.in.focus();schedule(true)}
+
+/* ---------- searching ---------- */
+function parse(raw){var ops={},keys=E.cfg.ops||[];
+ var rest=raw.replace(/(^|\s)([a-zA-Z]+):("[^"]*"|\S*)/g,function(m,sp,k,v){k=k.toLowerCase();if(keys.indexOf(k)>=0&&v){ops[k]=v.replace(/"/g,'').toLowerCase();return sp}return m});
+ return{q:rest.trim(),ops:ops}}
+function schedule(now){clearTimeout(E.timer);setBusy(true);E.timer=setTimeout(search,now?0:80)}
+function setBusy(on){var lg=$('.ol-logo',E.root);if(!lg)return;lg.classList.toggle('busy',!!on);clearTimeout(E.busyT);if(on)E.busyT=setTimeout(function(){setBusy(false)},900)}
+function search(){var my=++E.tok,raw=E.in.value,p=parse(raw);E.raw=raw;E.q=p.q;E.ops=p.ops;
+ var browse=!p.q&&(E.scope||Object.keys(p.ops).length>0);
+ if(!p.q&&!browse){E.items=[];E.act=-1;E.hl=-1;setMode(false);E.root.classList.remove('res');setBusy(false);return}
+ var done=function(r){if(my!==E.tok)return;E.items=(r||[]).slice(0,200);E.act=E.items.length?0:-1;E.hl=-1;E.browse=browse;renderResults();buildGraph();setMode(true);E.root.classList.add('res');setTimeout(function(){if(my===E.tok)setBusy(false)},260)};
+ var res;try{res=E.cfg.query(p.q,{scope:E.scope,sub:E.sub,ops:p.ops,browse:browse,limit:200})}catch(e){console.warn(e);res=[]}
+ if(res&&res.then)res.then(done,function(e){console.warn(e);done([])});else done(res)}
+function setMode(graph){E.target=graph?1:0;if(E.still)E.mix=E.target}
+
+function scopeLabel(){var s=(E.cfg.scopes||[]).filter(function(x){return x.id===E.scope})[0];if(!s)return tx('all');var l=L(s.label);if(E.sub&&s.sub){var b=s.sub.filter(function(x){return x.id===E.sub})[0];if(b)l+=' · '+L(b.label)}return l}
+function renderResults(){var r=E.root,n=E.items.length,q=E.q,lg=lang();
+ $('.ol-searching',r).textContent=E.browse?tx('browsing'):tx('searching');
+ $('.ol-qh',r).textContent=E.browse?scopeLabel():(lg==='fa'?'«'+q+'»':'“'+q+'”');
+ var cnt=$('.ol-count',r);cnt.innerHTML=n?'<b>'+n+' '+esc(n===1?tx('result'):tx('results'))+'</b><span class="ol-enter">'+ICON.enter+'</span>':'';
+ var ops=$('.ol-ops',r),ok=Object.keys(E.ops);ops.innerHTML=ok.map(function(k){return '<span>'+esc(k+':'+E.ops[k])+'</span>'}).join('');ops.style.display=ok.length?'flex':'none';
+ var list=E.list;list.innerHTML='';list.scrollTop=0;
+ if(!n){list.innerHTML='<div class="ol-none"><b>'+esc(tx('none')+' '+(q?(lg==='fa'?'«'+q+'»':'“'+q+'”'):scopeLabel()))+'</b>'+esc(tx('noneHint'))+'</div>';return}
+ E.items.forEach(function(it,i){
+  var cat=E.cfg.cats&&E.cfg.cats[it.cat]?L(E.cfg.cats[it.cat]):(it.cat||'');
+  var c=mk('div','ol-card'+(i===E.act?' act':''));c.id='olc'+i;c.setAttribute('role','option');c.dataset.i=i;
+  c.style.animationDelay=Math.min(i,10)*38+'ms';
+  var sn=it.snippet!=null?it.snippet:(it.body?snip(it.body,q):'');
+  c.innerHTML='<div class="ol-cm"><span class="ol-cat">'+esc(cat)+'</span><span class="ol-date">'+esc(it.date||fmtDate(it.ts,lg))+'</span></div><div class="ol-ct" dir="auto">'+hl(it.title,q)+'</div>'+(sn?'<div class="ol-cs" dir="auto">'+hl(sn,q)+'</div>':'')+'<button class="ol-dots" type="button" aria-label="Actions" tabindex="-1">···</button>';
+  c.addEventListener('click',function(ev){if(ev.target.closest('.ol-dots'))return;openItem(i)});
+  c.addEventListener('mouseenter',function(){E.hl=i;E.hlSrc='card';syncCards()});
+  c.addEventListener('mouseleave',function(){if(E.hl===i){E.hl=-1;syncCards()}});
+  $('.ol-dots',c).addEventListener('click',function(ev){ev.stopPropagation();itemPop(ev.currentTarget,i)});
+  list.appendChild(c)});
+ E.in.setAttribute('aria-activedescendant',E.act>=0?'olc'+E.act:'')}
+function syncCards(){var cs=E.list.children;for(var i=0;i<cs.length;i++){if(!cs[i].classList)continue;cs[i].classList.toggle('act',i===E.act);cs[i].classList.toggle('hl',i===E.hl&&i!==E.act)}}
+function move(d){if(!E.items.length)return;E.act=(E.act+d+E.items.length)%E.items.length;if(d===1e9)E.act=E.items.length-1;syncCards();var c=E.list.children[E.act];if(c&&c.scrollIntoView)c.scrollIntoView({block:'nearest',behavior:E.still?'auto':'smooth'});E.in.setAttribute('aria-activedescendant','olc'+E.act)}
+function openItem(i){var it=E.items[i];if(!it)return;pushRecent();close(true);setTimeout(function(){safe(it)},30)}
+
+/* ---------- ring + graph ---------- */
+var PAL=[['#6f9fd0',.17],['#5f93c9',.12],['#8db4dc',.08],['#56693f',.12],['#68794f',.09],['#78875f',.05],['#c9c6e0',.06],['#b7b6d4',.04],['#e4dcc4',.04],['#d3dcd6',.05],['#d9826a',.04],['#e7ab94',.02],['#151515',.05],['#f0d34c',.01],['#33b690',.01],['#7e70c6',.01]];
+function pick(r){var x=r(),a=0;for(var i=0;i<PAL.length;i++){a+=PAL[i][1];if(x<=a)return PAL[i][0]}return PAL[0][0]}
+function resize(){var b=E.cv.getBoundingClientRect();E.dpr=Math.min(2,window.devicePixelRatio||1);E.W=b.width;E.H=b.height;E.cv.width=Math.round(E.W*E.dpr);E.cv.height=Math.round(E.H*E.dpr);buildRing();E.nodes.forEach(function(n){n.art=null});if(E.items.length&&E.target)layout()}
+function buildRing(){var R=rnd(20260905),W=E.W,H=E.H,m=Math.min(W,H);E.ring=[];if(m<80)return;
+ var rmax=m*.41,rmin=m*.12,n=Math.max(7,Math.round((rmax-rmin)/(m*.0235)));E.nK=n;
+ for(var k=0;k<n;k++){var rad=rmin+(rmax-rmin)*k/(n-1),cnt=Math.max(6,Math.round(2*Math.PI*rad/(m*.034))),dir=k%2?1:-1,sp=(.011+.03*R())*dir*(1-.45*k/n);
+  for(var j=0;j<cnt;j++){var big=R()<.12,w=(big?m*.027:m*.0185)*(.72+R()*.56),h=w*(.72+R()*.2);
+   E.ring.push({k:k,a:j/cnt*6.2832+(R()-.5)*.15,rad:rad+(R()-.5)*m*.011,sp:sp,w:w,h:h,c:pick(R),d:R(),ph:R()*6.28,item:null,x:0,y:0})}}
+ var its=E.cfg&&E.cfg.recent?(E.cfg.recent()||[]):[];its=its.slice(0,60);
+ if(its.length){var step=E.ring.length/its.length;for(var i=0;i<its.length;i++){var ix=Math.floor(i*step+step*.5)%E.ring.length;E.ring[ix].item=its[i]}}}
+function layout(){var W=E.W,H=E.H,m=Math.min(W,H),cx=W*.5,cy=H*.52,N=E.nodes.length;E.hub={x:cx,y:cy};if(!N)return;
+ var R=rnd(hash(E.q+'|'+N)),pts=[],ga=2.399963,rot=R()*6.28;
+ for(var i=0;i<N;i++){var rr=m*(.19+.06*Math.sqrt(i))*(.9+R()*.25);if(i===0)rr=m*.2;pts.push({x:cx+Math.cos(i*ga+rot)*rr,y:cy+Math.sin(i*ga+rot)*rr*.92})}
+ var min=Math.max(78,m*.115),mx=44,my=44;
+ for(var it=0;it<60;it++){for(var a=0;a<N;a++){for(var b=a+1;b<N;b++){var dx=pts[b].x-pts[a].x,dy=pts[b].y-pts[a].y,d=Math.hypot(dx,dy)||1;if(d<min){var f=(min-d)/2/d;pts[a].x-=dx*f;pts[a].y-=dy*f;pts[b].x+=dx*f;pts[b].y+=dy*f}}
+   var hx=pts[a].x-cx,hy=pts[a].y-cy,hd=Math.hypot(hx,hy)||1;if(hd<min*1.05){var g=(min*1.05-hd)/hd;pts[a].x+=hx*g;pts[a].y+=hy*g}
+   pts[a].x=Math.max(mx+NW/2,Math.min(W-mx-NW/2,pts[a].x));pts[a].y=Math.max(my+NH/2,Math.min(H-my-NH/2,pts[a].y))}}
+ E.nodes.forEach(function(n,i){n.tx=pts[i].x;n.ty=pts[i].y})}
+function buildGraph(){var old={};E.nodes.forEach(function(n){old[n.item.id]=n});E.gone=E.gone.concat(E.nodes.filter(function(n){return !E.items.some(function(it){return it===n.item||it.id===n.item.id})}).map(function(n){n.dying=true;return n}));
+ var N=Math.min(14,E.items.length),nodes=[];if(!E.hub)layout0();
+ for(var i=0;i<N;i++){var it=E.items[i],o=old[it.id];if(o&&!o.dying){o.item=it;o.idx=i;o.delay=i*.06;nodes.push(o)}else nodes.push({item:it,idx:i,x:E.hub.x,y:E.hub.y,p:0,delay:i*.07+.18,dying:false,art:null,tx:E.hub.x,ty:E.hub.y,ph:Math.random()*6.28})}
+ E.nodes=nodes;layout();
+ var edges=[];nodes.forEach(function(n,i){if(i<3)edges.push({a:E.hubN,b:n,dash:false});else{var best=null,bd=1e9;for(var j=0;j<i;j++){var m2=nodes[j],d=(m2.item.cat===n.item.cat?0:1e5)+Math.hypot(m2.tx-n.tx,m2.ty-n.ty);if(d<bd){bd=d;best=m2}}
+   if(i%3===0||!best)edges.push({a:E.hubN,b:n,dash:true});else edges.push({a:best,b:n,dash:best.item.cat!==n.item.cat})}});
+ E.edges=edges}
+function layout0(){E.hub={x:E.W*.5,y:E.H*.52}}
+E.hubN={hub:true,p:1,x:0,y:0};
+
+function rr(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.lineTo(x+w-r,y);c.quadraticCurveTo(x+w,y,x+w,y+r);c.lineTo(x+w,y+h-r);c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);c.lineTo(x+r,y+h);c.quadraticCurveTo(x,y+h,x,y+h-r);c.lineTo(x,y+r);c.quadraticCurveTo(x,y,x+r,y);c.closePath()}
+function frame(ts){E.raf=0;if(!E.open||D.hidden)return;var dt=E.last?Math.min(.05,(ts-E.last)/1000):.016;E.last=ts;
+ if(E.still){E.age=9;E.mix=E.target}else{E.t+=dt;E.age+=dt;E.mix+=(E.target-E.mix)*Math.min(1,dt*(E.target>E.mix?3.2:2.8));if(Math.abs(E.target-E.mix)<.002)E.mix=E.target}
+ draw(dt);E.raf=requestAnimationFrame(frame)}
+function draw(dt){var c=E.ctx,W=E.W,H=E.H;if(!W||!H)return;c.setTransform(E.dpr,0,0,E.dpr,0,0);c.clearRect(0,0,W,H);
+ var cx=W*.5,cy=H*.52,mix=E.mix,t=E.t,age=E.age,m=Math.min(W,H),mx=E.mx,my=E.my,ink=E.ink;E.hub=E.hub||{x:cx,y:cy};E.hub.x=cx;E.hub.y=cy;
+ /* ring */
+ E.hoverTile=null;var hb=1e9;
+ if(mix<.995&&E.ring.length){
+  var spin=1-ease(age/2.6);
+  for(var i=0;i<E.ring.length;i++){var q=E.ring[i];
+   var ap=backOut((age-.1-q.k*.05-q.d*.45)/.7);if(ap<=0){q.x=-999;continue}
+   var ang=q.a+q.sp*t+spin*(q.k%2?-1.6:1.6),rad=q.rad*(1+.012*Math.sin(t*.55+q.ph))*(.7+.3*ap);
+   var x=cx+Math.cos(ang)*rad,y=cy+Math.sin(ang)*rad,sc=ap,al=cl01(ap);
+   var s=ease(mix*1.75-(1-q.k/E.nK)*.75+(q.d-.5)*.15);
+   if(mix<.5){var dx=x-mx,dy=y-my,d=Math.hypot(dx,dy);if(d<100){var f=(100-d)/100;x+=dx/(d||1)*f*f*22;y+=dy/(d||1)*f*f*22;sc*=1+f*.7}
+    if(q.item&&d<Math.max(q.w,q.h)*1.1&&d<hb){hb=d;E.hoverTile=q}}
+   if(s>0){x+=(cx-x)*s*.94;y+=(cy-y)*s*.94;sc*=1-.75*s;al*=1-s}
+   q.x=x;q.y=y;if(al<.01)continue;
+   var w=q.w*sc,h=q.h*sc;c.globalAlpha=al;c.fillStyle=q.c;c.fillRect(x-w/2,y-h/2,w,h);
+   if(q.c==='#151515'){mark(c,x,y,Math.min(w,h)*.7,'#fafafa')}else{c.globalAlpha=al*.2;c.fillStyle='#fff';c.fillRect(x-w/2,y-h/2,w,h*.4)}}
+  c.globalAlpha=1;
+  if(E.hoverTile){var q2=E.hoverTile;c.globalAlpha=.95;c.strokeStyle=E.inkHex;c.lineWidth=1.5;c.strokeRect(q2.x-q2.w*.85,q2.y-q2.h*.85,q2.w*1.7,q2.h*1.7);c.globalAlpha=1}}
+ tip(E.hoverTile&&E.hoverTile.item?E.hoverTile.item:null,E.hoverTile?E.hoverTile.x:0,E.hoverTile?E.hoverTile.y:0);
+ /* graph */
+ E.hover=null;
+ if(mix>.01){var g=ease((mix-.25)/.75);if(!E.hub0){E.hub0=1}
+  var hx=cx,hy=cy;E.hubN.x=hx;E.hubN.y=hy;
+  var all=E.nodes.concat(E.gone);
+  for(var n=0;n<all.length;n++){var nd=all[n];
+   if(nd.dying){nd.p+=(0-nd.p)*Math.min(1,dt*7);if(nd.p<.02){var gi=E.gone.indexOf(nd);if(gi>=0)E.gone.splice(gi,1);continue}}
+   else{var tgt=g*1,st=nd.delay||0;var want=cl01((g-st*.8)/Math.max(.2,1-st*.8));nd.p+=(want-nd.p)*Math.min(1,dt*(E.still?60:5.2))}
+   var fl=E.still?0:1,fx=Math.sin(t*.7+nd.ph)*2.5*fl,fy=Math.cos(t*.6+nd.ph*1.3)*2.5*fl,e2=ease(nd.p);
+   nd.cx=hx+(nd.tx-hx)*e2+fx;nd.cy=hy+(nd.ty-hy)*e2+fy}
+  c.lineWidth=1;
+  E.edges.forEach(function(ed){var a=ed.a,b=ed.b;if(b.dying)return;var ax=a.hub?hx:a.cx,ay=a.hub?hy:a.cy,bx=b.cx,by=b.cy,pa=a.hub?1:a.p,pr=cl01(Math.min(pa,b.p)*1.5-.35);if(pr<=.001)return;
+   c.setLineDash(ed.dash?[3,4]:[]);c.strokeStyle='rgba('+ink+','+(.85*cl01(g*2))+')';c.beginPath();c.moveTo(ax,ay);c.lineTo(ax+(bx-ax)*pr,ay+(by-ay)*pr);c.stroke()});
+  c.setLineDash([]);
+  /* hub tile */
+  var hs=54*(1+.025*Math.sin(t*1.6))*backOut(g*1.4),rp=(t*.45)%1;
+  if(g>.2&&!E.still){c.globalAlpha=(1-rp)*.35*cl01(g);c.strokeStyle='rgba('+ink+',1)';c.lineWidth=1;rr(c,hx-hs/2-rp*26,hy-hs/2-rp*26,hs+rp*52,hs+rp*52,4+rp*10);c.stroke();c.globalAlpha=1}
+  if(hs>1){c.globalAlpha=cl01(g*1.6);c.fillStyle=E.inkHex;rr(c,hx-hs/2,hy-hs/2,hs,hs,3);c.fill();mark(c,hx,hy,hs*.62,E.bg);c.globalAlpha=1}
+  /* nodes */
+  var best=null,bd=1e9;
+  for(var k=0;k<E.nodes.length;k++){var nn=E.nodes[k];if(nn.p<.4)continue;var dx2=Math.abs(mx-nn.cx),dy2=Math.abs(my-nn.cy);if(dx2<NW/2+4&&dy2<NH/2+4){var dd=dx2+dy2;if(dd<bd){bd=dd;best=nn}}}
+  if(best&&E.target)E.hover=best;
+  var hv=E.hover?E.hover.idx:-1;
+  if(hv!==E.nodeHov){E.nodeHov=hv;if(hv>=0){E.hl=hv;E.hlSrc='node';syncCards();var cc=E.list.children[hv];if(cc&&cc.scrollIntoView)cc.scrollIntoView({block:'nearest',behavior:'smooth'})}else if(E.hl>=0&&E.hlSrc==='node'){E.hl=-1;syncCards()}}
+  for(var z=0;z<all.length;z++){var d2=all[z];if(d2.p<.02)continue;if(!d2.art||d2.artDpr!==E.dpr){d2.art=makeArt(d2.item,E.dpr);d2.artDpr=E.dpr}
+   var on=E.hl===d2.idx&&!d2.dying,ac=E.act===d2.idx&&!d2.dying,s2=backOut(d2.p)*(on?1.1:ac?1.05:1),w2=NW*s2,h2=NH*s2;
+   c.globalAlpha=cl01(d2.p*1.4);
+   if(on||ac){c.shadowColor='rgba('+ink+',.25)';c.shadowBlur=14}
+   c.drawImage(d2.art,d2.cx-w2/2,d2.cy-h2/2,w2,h2);c.shadowBlur=0;
+   if(on||ac){c.lineWidth=ac?2.2:1.5;c.strokeStyle=ac?E.focusHex():E.inkHex;c.strokeRect(d2.cx-w2/2-2,d2.cy-h2/2-2,w2+4,h2+4)}
+   c.globalAlpha=1}
+  var lab=E.hover||(E.hl>=0?E.nodes.filter(function(n){return n.idx===E.hl})[0]:null);
+  if(lab){var txt=String(lab.item.title||'');if(txt.length>34)txt=txt.slice(0,33)+'…';c.font='500 11.5px Inter,"Segoe UI",Tahoma,sans-serif';var tw=c.measureText(txt).width+18,lx=Math.max(6,Math.min(W-tw-6,lab.cx-tw/2)),ly=lab.cy+NH/2+10;c.fillStyle=E.inkHex;rr(c,lx,ly,tw,22,7);c.fill();c.fillStyle=E.bg;c.textBaseline='middle';c.textAlign='left';c.fillText(txt,lx+9,ly+11.5)}
+  E.cv.style.cursor=E.hover?'pointer':'default'}
+ else E.cv.style.cursor=E.hoverTile?'pointer':'default';
+ c.globalAlpha=1}
+E.focusHex=function(){return E.root&&E.root.dataset.th==='dark'?'#5b9bf0':'#1f5fb4'};
+function tip(item,x,y){var t=E.tip;if(!item){if(E.tipItem){E.tipItem=null;t.classList.remove('on')}return}
+ if(E.tipItem!==item){E.tipItem=item;var cat=E.cfg.cats&&E.cfg.cats[item.cat]?L(E.cfg.cats[item.cat]):'';t.innerHTML=esc(item.title)+(cat?'<small>'+esc(cat)+'</small>':'')}
+ var left=Math.max(6,Math.min(E.W-t.offsetWidth-6,x+14)),top=Math.max(6,Math.min(E.H-t.offsetHeight-6,y-t.offsetHeight-12));t.style.left=left+'px';t.style.top=top+'px';t.classList.add('on')}
+
+/* ---------- open / close ---------- */
+var keyH=function(e){if(!E.open)return;var k=e.key,ctrl=e.ctrlKey||e.metaKey;
+ if(k==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(popClose())return;close();return}
+ if(ctrl&&(k==='k'||k==='K')){e.preventDefault();e.stopImmediatePropagation();E.in.focus();E.in.select();return}
+ if(e.isComposing||k==='Process')return;
+ if(k==='ArrowDown'){e.preventDefault();e.stopImmediatePropagation();move(1);return}
+ if(k==='ArrowUp'){e.preventDefault();e.stopImmediatePropagation();move(-1);return}
+ if(k==='PageDown'){e.preventDefault();e.stopImmediatePropagation();move(5);return}
+ if(k==='PageUp'){e.preventDefault();e.stopImmediatePropagation();move(-5);return}
+ if(k==='Enter'){if(e.target&&e.target.closest&&e.target.closest('.ol-pop,.ol-pill,.ol-x,.ol-menu,.ol-chip'))return;e.preventDefault();e.stopImmediatePropagation();if(E.act>=0)openItem(E.act);return}
+ if(k==='Tab'){var sc=E.cfg.scopes||[];e.preventDefault();e.stopImmediatePropagation();if(!sc.length)return;var ids=[null].concat(sc.map(function(s){return s.id})),i=ids.indexOf(E.scope);i=(i+(e.shiftKey?-1:1)+ids.length)%ids.length;setScope(ids[i],null);return}
+ e.stopPropagation()};
+function open(q){if(!E.cfg)return false;if(!E.root)build();
+ if(E.open){E.in.focus();if(q!=null&&q!==''){E.in.value=q;schedule(true)}return true}
+ E.prev=D.activeElement;E.open=true;E.still=!!(mq&&mq.matches)||!!(E.cfg.reduced&&E.cfg.reduced());
+ var r=E.root;r.classList.remove('res');r.setAttribute('lang',lang());applyTheme();
+ E.brand.innerHTML=logoSVG();$('.ol-x',r).title=tx('close');$('.ol-menu',r).title=tx('menu');E.in.placeholder=tx('search');E.in.value=q||'';E.scope=null;E.sub=null;E.items=[];E.nodes=[];E.gone=[];E.edges=[];E.act=-1;E.hl=-1;E.nodeHov=-1;E.tipItem=null;E.mix=0;E.target=0;E.t=0;E.age=0;E.last=0;E.q='';E.raw='';
+ renderNav();renderIdle();
+ r.classList.add('on');requestAnimationFrame(function(){r.classList.add('vis')});
+ resize();E.in.focus();
+ D.addEventListener('keydown',keyH,true);
+ if(E.raf)cancelAnimationFrame(E.raf);E.raf=requestAnimationFrame(frame);
+ if(q)schedule(true);
+ return true}
+function close(keepFocus){if(!E.open)return;E.open=false;popClose();D.removeEventListener('keydown',keyH,true);var r=E.root;r.classList.remove('vis');
+ if(E.raf){cancelAnimationFrame(E.raf);E.raf=0}
+ setTimeout(function(){if(!E.open){r.classList.remove('on','res');E.brand.innerHTML=''}},260);
+ if(!keepFocus&&E.prev&&E.prev.focus){try{E.prev.focus()}catch(e){}}}
+
+window.OblSearch={mount:function(cfg){E.cfg=cfg;if(E.root)renderNav()},open:open,close:close,isOpen:function(){return E.open},rank:rank,snip:snip,norm:norm,plain:plain,fmtDate:fmtDate,logo:logoSVG};
+})();
+"""
+
+OBL_HOST_MAIN_JS = r"""
+/* OBLIVION SEARCH - main chat adapter: chats (title + full message text), commands, models, agents, files, workspaces, settings */
+(function(){
+if(!window.OblSearch||typeof S==='undefined'||typeof roots!=='function')return;
+var O=window.OblSearch;
+var FA=function(){return S.cfg&&S.cfg.language==='fa'};
+var T2=function(en,fa){return FA()?fa:en};
+var bodyCache=new Map();
+function chain(t){try{return chainOf(t.id)}catch(e){return [t]}}
+function bodyOf(t){var ch=chain(t),key=ch.map(function(x){return x.id+':'+(x.updated_at||'')+':'+(x.output||'').length}).join('|'),c=bodyCache.get(t.id);
+ if(c&&c.k===key)return c.v;var v=ch.map(function(x){return (x.prompt||'')+'\n'+(x.output||'')}).join('\n');if(v.length>60000)v=v.slice(0,60000);bodyCache.set(t.id,{k:key,v:v});return v}
+function chatRows(){return roots().map(function(t){var ch=chain(t),last=ch[ch.length-1]||t;
+ return{id:'c'+t.id,cat:'chats',tile:last.status==='failed'?'sec':'chat',title:t.title||t.id,status:last.status||'',agent:(typeof agentName==='function'?agentName(last.agent_id):'')||'',ts:Date.parse(last.updated_at||last.created_at)||0,root:t,
+  body:null,run:function(){return openTask(t.id)},
+  actions:[{label:{en:'Delete chat',fa:'حذف گفتگو'},danger:true,run:function(){if(!confirm(T2('Delete this chat?\n','این گفتگو حذف شود؟\n')+(t.title||'')))return;return api('/api/tasks/'+t.id+'/delete',{method:'POST',body:{}}).then(function(){if(S.chain.some(function(x){return x.id===t.id})){S.chain=[];S.events={}}return refresh()}).then(function(){renderAll(true);toast(T2('Deleted','حذف شد'))})}}]}})}
+function statusOK(st,want){if(!want)return true;want=String(want).toLowerCase();if(want==='running'||want==='live')return typeof isLive==='function'?isLive({status:st}):!/completed|failed|cancelled/.test(st);if(want==='waiting'||want==='approval')return st==='waiting_approval';return st===want||st.indexOf(want)===0}
+function pushRanked(out,rows,q,get,mapItem){O.rank(rows,q,get).forEach(function(r){var it=mapItem(r.r,r);it.__s=r.s;out.push(it)})}
+function commandRows(){var out=[];try{cmds().forEach(function(c,i){out.push({id:'m'+i,cat:'cmds',tile:c.g==='tools'?'tool':'cmd',title:c.l,sub:c.g+(c.k?' · '+c.k:''),ts:0,run:c.run})})}catch(e){}
+ try{(typeof TABS!=='undefined'?TABS:[]).forEach(function(t,i){out.push({id:'s'+i,cat:'settings',tile:'set',title:tr(t[0]),sub:'settings',ts:0,run:function(){openModal(t[0])}})})}catch(e){}return out}
+function libRows(kind){var out=[];
+ if(!kind||kind==='models')(S.models||[]).filter(function(m){return !/embed/i.test((m.id||'')+(m.type||''))}).forEach(function(m,i){out.push({id:'md'+i,cat:'models',tile:'model',title:m.id||m.name||'model',sub:m.loaded?'loaded':'',ts:0,run:function(){return setModel(m.id)}})});
+ if(!kind||kind==='agents')(S.agents||[]).forEach(function(a){out.push({id:'ag'+a.id,cat:'agents',tile:'agent',title:a.name,sub:a.description||'',ts:0,run:function(){S.agent=a.id;renderCrumb();toast(a.name)}})});
+ if(!kind||kind==='artifacts')(S.artifacts||[]).forEach(function(a){out.push({id:'ar'+a.id,cat:'artifacts',tile:'art',title:a.name,sub:(a.size||0)+' B',ts:Date.parse(a.created_at)||0,run:function(){S.artView=a.id;S.pv=null;S.right=true;layout();renderRight(true)}})});
+ if(!kind||kind==='workspaces')(S.workspaces||[]).forEach(function(w){out.push({id:'ws'+w.id,cat:'workspaces',tile:'ws',title:w.name,sub:w.path||'',ts:0,run:function(){S.ws=w.id;renderCrumb();toast(w.name)}})});
+ return out}
+O.mount({
+ host:'main',
+ lang:function(){return FA()?'fa':'en'},
+ dark:function(){return true},
+ reduced:function(){return !!(S.cfg&&S.cfg.reduced_motion)},
+ ops:['status','agent','in'],
+ hints:['status:failed','status:running','status:completed','agent:'],
+ scopes:[
+  {id:'chats',label:{en:'Chats',fa:'گفتگوها'},sub:[{id:'running',label:{en:'Running',fa:'در حال اجرا'}},{id:'completed',label:{en:'Completed',fa:'انجام‌شده'}},{id:'failed',label:{en:'Failed',fa:'ناموفق'}},{id:'waiting',label:{en:'Waiting approval',fa:'منتظر تایید'}}]},
+  {id:'cmds',label:{en:'Commands',fa:'دستورها'}},
+  {id:'lib',label:{en:'Library',fa:'کتابخانه'},sub:[{id:'models',label:{en:'Models',fa:'مدل‌ها'}},{id:'agents',label:{en:'Agents',fa:'ایجنت‌ها'}},{id:'artifacts',label:{en:'Files',fa:'فایل‌ها'}},{id:'workspaces',label:{en:'Workspaces',fa:'فضاهای کاری'}}]},
+  {id:'settings',label:{en:'Settings',fa:'تنظیمات'}}
+ ],
+ cats:{chats:{en:'Chats',fa:'گفتگوها'},cmds:{en:'Commands',fa:'دستورها'},models:{en:'Models',fa:'مدل‌ها'},agents:{en:'Agents',fa:'ایجنت‌ها'},artifacts:{en:'Files',fa:'فایل‌ها'},workspaces:{en:'Workspaces',fa:'فضاهای کاری'},settings:{en:'Settings',fa:'تنظیمات'}},
+ top:[{label:{en:'Code Lab',fa:'کد لب'},q:'code'},{label:{en:'Security',fa:'امنیت'},q:'security'},{label:{en:'Studio',fa:'استودیو'},q:'studio'},{label:{en:'Models',fa:'مدل‌ها'},q:'model'},{label:{en:'Agents',fa:'ایجنت‌ها'},q:'agent'},{label:{en:'Settings',fa:'تنظیمات'},q:'settings'}],
+ recent:function(){var o=chatRows().sort(function(a,b){return b.ts-a.ts}).slice(0,36);return o.concat(commandRows().slice(0,10))},
+ query:function(q,c){var out=[],sc=c.scope,ops=c.ops,onlyChat=!!(ops.status||ops.agent);
+  if(!sc||sc==='chats'){var rows=chatRows();
+   if(c.sub)rows=rows.filter(function(r){return statusOK(r.status,c.sub)});
+   if(ops.status)rows=rows.filter(function(r){return statusOK(r.status,ops.status)});
+   if(ops.agent)rows=rows.filter(function(r){return O.norm(r.agent).indexOf(O.norm(ops.agent))>=0});
+   if(q){rows.forEach(function(r){r.body=bodyOf(r.root)});pushRanked(out,rows,q,function(r){return{t:r.title,x:r.agent+' '+r.status,b:r.body}},function(r,m){r.snippet=m.b?O.snip(m.b,q):'';return r})}
+   else rows.sort(function(a,b){return b.ts-a.ts}).forEach(function(r){r.snippet=T2('Status: ','وضعیت: ')+tr(r.status)+(r.agent?' · '+r.agent:'');r.__s=r.ts/1e12;out.push(r)})}
+  if(!onlyChat){
+   if(!sc||sc==='cmds'||sc==='settings'){var cr=commandRows().filter(function(r){return !sc||r.cat===(sc==='cmds'?'cmds':'settings')});
+    if(q)pushRanked(out,cr,q,function(r){return{t:r.title,x:r.sub}},function(r){r.snippet='';return r});else cr.forEach(function(r){r.snippet='';r.__s=0;out.push(r)})}
+   if(!sc||sc==='lib'){var lr=libRows(sc==='lib'?c.sub:null);
+    if(q)pushRanked(out,lr,q,function(r){return{t:r.title,x:r.sub}},function(r){r.snippet=r.sub;return r});else if(sc==='lib')lr.forEach(function(r){r.snippet=r.sub;r.__s=0;out.push(r)})}}
+  if(q)out.sort(function(a,b){return b.__s-a.__s});
+  return out}
+});
+window.openPalette=function(q){O.open(q||'');};
+})();
+"""
+
+OBL_HOST_SECURITY_JS = r"""
+/* OBLIVION SEARCH - Security adapter: findings (rule, CWE, file, text), projects, views, actions, layout and windows */
+(function(){
+if(!window.OblSearch||typeof S==='undefined')return;
+var O=window.OblSearch,lastCmds=[];
+function fire(attr,val){var b=document.createElement('button');b.setAttribute(attr,val);b.style.display='none';document.body.appendChild(b);b.click();b.remove()}
+var SEV=['critical','high','medium','low','info'],TILE={critical:'crit',high:'high',medium:'med',low:'low',info:'info'};
+function findings(){return (S.st&&S.st.findings)||[]}
+function findingRows(){return findings().map(function(f){return{id:'f'+f.id,cat:'findings',tile:TILE[f.severity]||'find',title:f.title||f.rule||f.id,sev:String(f.severity||'').toLowerCase(),status:String(f.status||'').toLowerCase(),file:f.file||'',line:f.line,cwe:f.cwe||'',rule:f.rule||'',msg:f.message||'',source:f.source||'',ts:0,
+ sub:(f.file||'')+':'+(f.line||0)+(f.cwe?' · '+f.cwe:'')+(f.rule?' · '+f.rule:''),run:function(){fire('data-fid',f.id)},
+ actions:[{label:'Copy file:line',refresh:false,run:function(){navigator.clipboard&&navigator.clipboard.writeText((f.file||'')+':'+(f.line||0))}}]}})}
+function projectRows(){return (S.projects||[]).map(function(p){return{id:'p'+p.id,cat:'projects',tile:'proj',title:p.name||p.id,sub:p.path||p.root||'',ts:Date.parse(p.updated_at||p.created_at||'')||0,run:function(){fire('data-pid',p.id)}}})}
+function cmdRows(){var out=[];lastCmds.forEach(function(c,i){var l=String(c[0]),m,cat='actions',tile='cmd',title=l;
+ if(/^Project · /.test(l))return;
+ if((m=l.match(/^Run · (.*)$/))){cat='actions';title=m[1];tile='tool'}
+ else if((m=l.match(/^Open tab · (.*)$/))){cat='views';title=m[1];tile='mode'}
+ else if((m=l.match(/^Window · (.*)$/))){cat='views';title=m[1];tile='ws'}
+ else if((m=l.match(/^Layout · (.*)$/))){cat='layout';title=m[1];tile='set'}
+ out.push({id:'k'+i,cat:cat,tile:tile,title:title,sub:l,ts:0,run:c[1]})});return out}
+function pushR(out,rows,q,get,fn){O.rank(rows,q,get).forEach(function(r){r.r.__s=r.s;if(fn)fn(r.r,r);out.push(r.r)})}
+O.mount({
+ host:'security',
+ lang:function(){return 'en'},
+ dark:function(){return false},
+ ops:['sev','status','file','cwe','rule'],
+ hints:['sev:high','sev:critical','status:confirmed','file:','cwe:'],
+ scopes:[
+  {id:'findings',label:'Findings',sub:SEV.map(function(s){return{id:s,label:s.charAt(0).toUpperCase()+s.slice(1)}})},
+  {id:'projects',label:'Projects'},
+  {id:'actions',label:'Actions'},
+  {id:'views',label:'Views & windows'},
+  {id:'layout',label:'Layout'}
+ ],
+ cats:{findings:'Findings',projects:'Projects',actions:'Actions',views:'Views',layout:'Layout'},
+ top:[{label:'Secrets',q:'secret'},{label:'SQL injection',q:'sql'},{label:'XSS',q:'xss'},{label:'Dependencies',q:'dependency'},{label:'Hardcoded password',q:'password'},{label:'Run full audit',q:'audit'}],
+ recent:function(){return findingRows().slice(0,40).concat(projectRows().slice(0,8),cmdRows().slice(0,12))},
+ query:function(q,c){var out=[],sc=c.scope,ops=c.ops,fo=!!(ops.sev||ops.status||ops.file||ops.cwe||ops.rule);
+  if(!sc||sc==='findings'){var rows=findingRows();var sv=c.sub||ops.sev;
+   if(sv)rows=rows.filter(function(r){return r.sev.indexOf(String(sv).toLowerCase())===0});
+   if(ops.status)rows=rows.filter(function(r){return r.status.indexOf(ops.status)===0});
+   if(ops.file)rows=rows.filter(function(r){return O.norm(r.file).indexOf(O.norm(ops.file))>=0});
+   if(ops.cwe)rows=rows.filter(function(r){return O.norm(r.cwe).indexOf(O.norm(ops.cwe))>=0});
+   if(ops.rule)rows=rows.filter(function(r){return O.norm(r.rule).indexOf(O.norm(ops.rule))>=0});
+   var SR={critical:0,high:1,medium:2,low:3,info:4};
+   if(q)pushR(out,rows,q,function(r){return{t:r.title,x:r.file+' '+r.cwe+' '+r.rule+' '+r.sev+' '+r.status+' '+r.source,b:r.msg}},function(r,m){r.snippet=(m.b&&O.norm(m.b).indexOf(O.norm(q.split(/\s+/)[0]))>=0?O.snip(m.b,q)+'  ':'')+r.sub});
+   else rows.sort(function(a,b){return (SR[a.sev]!=null?SR[a.sev]:9)-(SR[b.sev]!=null?SR[b.sev]:9)}).forEach(function(r,i){r.snippet=r.sev.toUpperCase()+' · '+r.sub;r.__s=1000-i;out.push(r)})}
+  if(!fo){
+   if(!sc||sc==='projects'){var pr=projectRows();if(q)pushR(out,pr,q,function(r){return{t:r.title,x:r.sub}},function(r){r.snippet=r.sub});else if(sc)pr.forEach(function(r){r.snippet=r.sub;r.__s=0;out.push(r)})}
+   if(!sc||sc==='actions'||sc==='views'||sc==='layout'){var cr=cmdRows().filter(function(r){return !sc||r.cat===sc});
+    if(q)pushR(out,cr,q,function(r){return{t:r.title,x:r.sub}},function(r){r.snippet=''});else if(sc)cr.forEach(function(r){r.snippet='';r.__s=0;out.push(r)})}}
+  if(q)out.sort(function(a,b){return b.__s-a.__s});
+  return out}
+});
+window.OblSec={palette:function(cmds){lastCmds=cmds||[];O.open('')}};
+document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&!e.altKey&&e.key.toLowerCase()==='k'){e.preventDefault();if(window.WM&&WM.palette)WM.palette();else O.open('')}},false);
+})();
+"""
+
+OBL_HOST_STUDIO_JS = r"""
+/* OBLIVION SEARCH - Studio adapter: modes, tools, entities, skills, MCP and commands (one ranked index) */
+(function(){
+if(!window.OblSearch||typeof cmds!=='function'||typeof S==='undefined')return;
+var O=window.OblSearch;
+function rows(){var out=[];cmds().forEach(function(c,i){var l=String(c[0]),m,cat='cmds',tile='cmd',title=l,sub='';
+ if((m=l.match(/^Mode: (.*)$/))){cat='modes';tile='mode';title=m[1]}
+ else if((m=l.match(/^Tool: (.*)$/))){cat='tools';tile='tool';title=m[1]}
+ else if((m=l.match(/^Entity #(\d+) (\w+) ?(.*)$/))){cat='ents';tile='ent';title=m[2]+' #'+m[1];sub=m[3]}
+ else if((m=l.match(/^Skill: ([^—]*)—?\s?(.*)$/))){cat='skills';tile='skill';title=m[1].trim();sub=m[2]}
+ else if((m=l.match(/^MCP: (\S+) ?(.*)$/))){cat='skills';tile='mcp';title='MCP · '+m[1];sub=m[2]}
+ out.push({id:'s'+i,cat:cat,tile:tile,title:title,sub:sub,full:l,ts:0,run:c[1]})});return out}
+O.mount({
+ host:'studio',
+ lang:function(){return 'en'},
+ dark:function(){return (document.documentElement.getAttribute('data-theme')||'dark')!=='light'},
+ ops:[],
+ scopes:[{id:'cmds',label:'Commands'},{id:'modes',label:'Modes'},{id:'tools',label:'Tools'},{id:'ents',label:'Entities'},{id:'skills',label:'Skills & MCP'}],
+ cats:{cmds:'Commands',modes:'Modes',tools:'Tools',ents:'Entities',skills:'Skills & MCP'},
+ top:[{label:'Mode: molecular',q:'molecular'},{label:'Capsid animation',q:'capsid'},{label:'Export current',q:'export'},{label:'Toggle theme',q:'theme'},{label:'Reset layout',q:'reset'}],
+ recent:function(){return rows().slice(0,50)},
+ query:function(q,c){var rs=rows();if(c.scope)rs=rs.filter(function(r){return r.cat===c.scope});
+  if(!q)return rs.slice(0,200).map(function(r,i){r.snippet=r.sub;return r});
+  return O.rank(rs,q,function(r){return{t:r.title,x:r.full,b:r.sub}}).map(function(m){m.r.snippet=m.r.sub;return m.r})}
+});
+window.openPal=function(){O.open('')};
+var b=document.getElementById('bPal');if(b)b.onclick=function(){O.open('')};
+})();
+"""
+
+
+def _obl_patch_security(html: str) -> str:
+    """Routes the Security command palette and the project-search button into the shared Oblivion search."""
+    a = "const p=document.createElement('div');p.id='wmpal';"
+    if html.count(a) == 1:
+        html = html.replace(a, "if(window.OblSec&&window.OblSearch){OblSec.palette(cmds);return}" + a, 1)
+    b = "function toggleSearch(){"
+    if html.count(b) == 1:
+        html = html.replace(b, "function toggleSearch(){if(window.WM&&WM.palette&&window.OblSearch){WM.palette();return}", 1)
+    return html
+
+
+SECURITY_HTML = _obl_patch_security(SECURITY_HTML)
+
+
+MODEL_LOGO_CSS = r""".mlg{width:20px;height:20px;border-radius:6px;object-fit:cover;display:block;flex:none;box-shadow:0 0 0 1px rgba(128,128,128,.28)}
+.mlg.s{width:15px;height:15px;border-radius:4px;display:inline-block;vertical-align:-3px;margin-right:6px}
+.msel .mi .mlg{width:20px;height:20px}
+"""
+
+MODEL_LOGO_JS = r"""(function(){var L={openai:"data:image/webp;base64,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",gemma:"data:image/webp;base64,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",qwen:"data:image/webp;base64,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"};
+function kind(id){id=String(id||"").toLowerCase();if(/qwen/.test(id))return"qwen";if(/gemma/.test(id))return"gemma";if(/(^|[\/\-_ :.])(gpt|openai)|^gpt|chatgpt/.test(id))return"openai";return""}
+window.MLOGO=function(id,small){var k=kind(id);if(!k)return"";return '<img class="mlg'+(small?' s':'')+'" src="'+L[k]+'" alt="'+k+'" draggable="false" decoding="async">'};
+})();"""
+
+
 def with_horizon(page: str) -> str:
-    """Adds the shared horizon theme to an embedded page; its CSS goes last in <head>, its script before the page scripts."""
-    page = page.replace("</head>", '<style nonce="__NONCE__">' + HORIZON_CSS + "</style></head>", 1)
+    """Adds the shared horizon theme and the Oblivion search to an embedded page (CSS last in <head>, scripts before the page scripts)."""
+    page = page.replace("</head>", '<style nonce="__NONCE__">' + HORIZON_CSS + OBL_SEARCH_CSS + MODEL_LOGO_CSS + "</style></head>", 1)
     at = page.index('<script nonce="__NONCE__">')
-    return page[:at] + '<script nonce="__NONCE__">' + HORIZON_JS + "</script>\n" + page[at:]
+    page = (page[:at] + '<script nonce="__NONCE__">' + HORIZON_JS + "</script>\n"
+            + '<script nonce="__NONCE__">' + MODEL_LOGO_JS + "</script>\n"
+            + '<script nonce="__NONCE__">' + OBL_SEARCH_JS + "</script>\n" + page[at:])
+    host = None
+    if 'id="secif"' in page:
+        host = OBL_HOST_MAIN_JS
+    elif "<title>Angra Security" in page:
+        host = OBL_HOST_SECURITY_JS
+    elif "<title>ANGRA Studio" in page:
+        host = OBL_HOST_STUDIO_JS
+    if host and "</body>" in page:
+        end = page.rindex("</body>")
+        page = page[:end] + '<script nonce="__NONCE__">' + host + "</script>\n" + page[end:]
+    return page
 
 
 EMBED_ICON_B64 = (
@@ -26374,14 +27086,14 @@ function watchTask(id){if(askES)askES.close();const es=askES=new EventSource('/a
 const SM={cfg:{},models:[],cloud:[],claude:false,lm:{}};
 async function smApi(u,o){const r=await fetch(u,{method:o&&o.method||'GET',headers:{'X-Angra-Request':'1','Content-Type':'application/json'},credentials:'same-origin',body:o&&o.body?JSON.stringify(o.body):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||r.status);return j}
 async function smLoad(force){try{const r=await smApi('/api/runtime/models'+(force?'?refresh=1':''));SM.models=r.models||[];SM.cloud=r.cloud||[];SM.claude=!!r.claude_key;SM.lm=r;SM.cfg=await smApi('/api/settings');}catch(e){}smBtn()}
-function smBtn(){const b=document.getElementById('bModel');if(b)b.textContent=SM.cfg.default_model||(SM.lm.online?'No model':'Model')}
+function smBtn(){const b=document.getElementById('bModel');if(b){const m=SM.cfg.default_model;b.textContent='';if(m)b.insertAdjacentHTML('afterbegin',MLOGO(m,1));b.append(m||(SM.lm.online?'No model':'Model'))}}
 async function smSet(id){try{SM.cfg=await smApi('/api/settings',{method:'PUT',body:{default_model:id}});smBtn()}catch(e){log('Error: '+e.message)}}
 function smMenu(anchor){
  document.querySelectorAll('.msel').forEach(x=>x.remove());const l=SM.lm,cur=SM.cfg.default_model;
  const m=document.createElement('div');m.className='msel angh';
  m.innerHTML='<div class="mhead"><div class="mtitle"><b>Choose model</b><span class="pill '+(l.online?'ok':'bad')+'">'+(l.online?'LM Studio connected':'LM Studio offline')+'</span></div></div><div class="ml"></div><div class="mk"><input id="smKey" type="password" placeholder="'+(SM.claude?'Claude API key saved · paste to replace':'Claude API key (sk-ant-…)')+'"><button id="smKs">Save</button></div><div class="mk"><input id="smCustom" placeholder="Custom Claude model id (claude-…)"><button id="smCs">Use</button></div><div class="mf"><span>'+String(l.url||'').replace('http://','')+'</span><span class="sp"></span><button id="smRef">Refresh</button>'+(SM.claude?'<button id="smDel">Remove key</button>':'')+'</div>';
  const ml=m.querySelector('.ml');
- const row=(id,dot,ex)=>{const b=document.createElement('button');b.className='mr'+(id===cur?' sel':'');b.innerHTML='<span class="mi"><i class="'+dot+'"></i></span><span class="mn"></span><span class="mx"></span><span class="mk2">'+(id===cur?'✓':'')+'</span>';b.querySelector('.mn').textContent=id;b.querySelector('.mx').textContent=ex;b.onclick=()=>{smSet(id);m.remove()};ml.append(b)};
+ const row=(id,dot,ex)=>{const b=document.createElement('button');b.className='mr'+(id===cur?' sel':'');b.innerHTML='<span class="mi">'+(MLOGO(id)||'<i class="'+dot+'"></i>')+'</span><span class="mn"></span><span class="mx"></span><span class="mk2">'+(id===cur?'✓':'')+'</span>';b.querySelector('.mn').textContent=id;b.querySelector('.mx').textContent=ex;b.onclick=()=>{smSet(id);m.remove()};ml.append(b)};
  const sec=t=>{const d=document.createElement('div');d.className='sec';d.textContent=t;ml.append(d)};
  sec('Local · LM Studio');const chat=(SM.models||[]).filter(x=>!/embed/i.test(x.id+x.type));
  if(!chat.length){const d=document.createElement('div');d.className='mx';d.style.padding='6px 10px';d.textContent=l.online?'No chat models found.':(l.last_action||l.error||'LM Studio not found');ml.append(d)}
@@ -27451,7 +28163,7 @@ body{background:var(--bg);font-size:calc(14px*var(--fs));line-height:1.55;-webki
 
 /* ---- responsive: drawers instead of hidden panels ---- */
 .v105-scrim{display:none;position:fixed;inset:0;background:#0009;z-index:100}
-#v105Menu{display:none}
+#v105Menu{display:none}.win.noside #v105Menu{display:inline-flex}
 @media (max-width:1000px){
  .win,.win.noright,.win.noside,.win.noside.noright{grid-template-columns:minmax(0,1fr)}
  .win:not(.noside){grid-template-columns:var(--sw) minmax(0,1fr)}
@@ -27509,7 +28221,7 @@ body{background:var(--bg);font-size:calc(14px*var(--fs));line-height:1.55;-webki
    <div class="comp" id="comp">
     <div class="sl" id="slash"></div>
     <textarea id="inp" rows="1" dir="auto"></textarea>
-    <div class="cbar"><button id="bAuto"></button><button id="bAttach" title="Attach"></button><button id="bAgent" title="Agent"></button><span class="sp"></span><button id="bLab" title="Code Lab"></button><button id="bMic" title="Voice"></button><button id="bModel" class="mdl"></button><button id="bSend" class="send"></button></div>
+    <div class="cbar"><button id="bAuto"></button><button id="bAttach" title="Attach"></button><button id="bAgent" title="Agent"></button><button id="bFast" title="Fast chat"></button><span class="sp"></span><button id="bLab" title="Code Lab"></button><button id="bMic" title="Voice"></button><button id="bModel" class="mdl"></button><button id="bSend" class="send"></button></div>
    </div>
   </div>
  </main>
@@ -27813,7 +28525,8 @@ function renderCrumb(){
  $("#bWs").onclick=e=>wsMenu(e.currentTarget);
  $("#bPR").onclick=()=>hasArt?(S.artView=S.artifacts.find(a=>S.chain.some(c=>c.id===a.task_id)).id,S.pv=null,renderRight(true)):toast(S.cfg.language==="fa"?"گزینه‌ی «پرسش پیش از ذخیره» را روشن کنید؛ خروجی فقط با تأیید شما ساخته می‌شود":"Turn on “Ask before saving”; the artifact is only created after you approve.");
  $("#bAuto").innerHTML=`<span class="sw ${S.askSave?"on":""}"><span class="tg"></span><span>${esc(tr("auto"))}</span></span>`;
- const mdl=S.cfg.default_model;$("#bModel").innerHTML=`${esc(mdl||(S.lm.online?tr("nomodel"):tr("searching")))}${S.cfg.duo_enabled?' <span class="pill ok">DUO</span>':""} ${(live||!S.lm.online&&!mdl)?flare(14,"think"):flare(14,"")}`;
+ {const fa=S.cfg.language==="fa",fo=S.cfg.chat_mode==="chat",bf=$("#bFast");if(bf){bf.innerHTML='<span aria-hidden="true">\u26a1</span><span>'+(fa?"\u0633\u0631\u06cc\u0639":"Fast")+'</span>';bf.classList.toggle("on",fo);bf.style.color=fo?"var(--ac,#d97757)":"";bf.setAttribute("aria-pressed",fo?"true":"false");bf.title=fa?(fo?"\u0686\u062a \u0633\u0631\u06cc\u0639 \u0631\u0648\u0634\u0646 \u0627\u0633\u062a (\u0628\u0631\u0627\u06cc \u0627\u0634\u0627\u0631\u0647 \u0628\u0647 \u062e\u0627\u0645\u0648\u0634 \u06a9\u0631\u062f\u0646 \u06a9\u0644\u06cc\u06a9 \u06a9\u0646\u06cc\u062f)":"\u0686\u062a \u0633\u0631\u06cc\u0639 \u062e\u0627\u0645\u0648\u0634 \u0627\u0633\u062a"):(fo?"Fast chat is ON (click to turn off)":"Fast chat is OFF (click for quick replies)");}}
+ const mdl=S.cfg.default_model;$("#bModel").innerHTML=`${MLOGO(mdl,1)}${esc(mdl||(S.lm.online?tr("nomodel"):tr("searching")))}${S.cfg.duo_enabled?' <span class="pill ok">DUO</span>':""} ${(live||!S.lm.online&&!mdl)?flare(14,"think"):flare(14,"")}`;
 }
 /* ---------- right inspector ---------- */
 const PN=[["preview","preview","globe",2],["console","console","term",1],["diff","diff","code",2],["terminal","terminal","term",3],["tasks","tasks","list",3],["plan","plan","check",4]];
@@ -27998,12 +28711,12 @@ async function send(){
 }
 async function slashCmd(t){
  const [c,...r]=t.slice(1).split(/\s+/);const arg=r.join(" ");
- if(c==="new"){newSession();return true;}if(c==="lab"){labToggle(true);return true;}if(c==="autoverify"||c==="shellauto"||c==="voice"){try{const k=c==="autoverify"?"lab_autoverify":c==="shellauto"?"lab_shell_auto":"voice_engine";const v=c==="voice"?(["auto","browser","local"].includes(arg)?arg:"auto"):(arg==="off"?false:arg==="on"?true:!S.cfg[k]);S.cfg=await api("/api/settings",{method:"PUT",body:{[k]:v}});toast(k+" = "+v);}catch(e){toast(e.message);}return true;}if(c==="cancel"){cancelCur();return true;}
+ if(c==="new"){newSession();return true;}if(c==="lab"){labToggle(true);return true;}if(c==="autoverify"||c==="autolab"||c==="shellauto"||c==="voice"){try{const k=c==="autoverify"?"lab_autoverify":c==="autolab"?"lab_auto":c==="shellauto"?"lab_shell_auto":"voice_engine";const v=c==="voice"?(["auto","browser","local"].includes(arg)?arg:"auto"):(arg==="off"?false:arg==="on"?true:!S.cfg[k]);S.cfg=await api("/api/settings",{method:"PUT",body:{[k]:v}});toast(k+" = "+v);}catch(e){toast(e.message);}return true;}if(c==="cancel"){cancelCur();return true;}
  if(c==="agent"){const a=S.agents.find(x=>x.id===arg||x.name.toLowerCase()===arg.toLowerCase());if(a){S.agent=a.id;renderCrumb();toast(a.name);}else pickAgent($("#bAgent"));return true;}
  if(c==="model"){if(arg)await setModel(arg);else modelSelector($("#bModel"));return true;}
  if(c==="settings"){openModal("settings");return true;}if(c==="doctor"){await runDiag();return true;}
  if(c==="duo"){try{const on=arg==="off"?false:arg==="on"?true:!S.cfg.duo_enabled;const patch={duo_enabled:on};if(arg&&arg!=="on"&&arg!=="off")patch.duo_helper_model=arg;S.cfg=await api("/api/settings",{method:"PUT",body:patch});toast("DUO "+(S.cfg.duo_enabled?"ON · helper: "+(S.cfg.duo_helper_model||"auto"):"OFF"));renderCrumb();}catch(e){toast(e.message);}return true;}
- toast("/new /lab /autoverify [on|off] /shellauto [on|off] /voice [auto|browser|local] /cancel /agent /model /duo [on|off|helper-model] /settings /doctor");return true;}
+ toast("/new /lab /autoverify [on|off] /autolab [on|off] /shellauto [on|off] /voice [auto|browser|local] /cancel /agent /model /duo [on|off|helper-model] /settings /doctor");return true;}
 function newSession(){S.queue=[];S.qPaused=false;renderQueue();S.chain=[];S.fresh=true;S.artView=null;S.pv=null;renderAll(true);$("#inp").focus();}
 async function cancelCur(){const tk=S.chain.find(isLive);if(!tk)return;try{await api(`/api/tasks/${tk.id}/cancel`,{method:"POST",body:{}});}catch(e){toast(e.message);}}
 async function decide(id,d){try{await api(`/api/approvals/${id}/decision`,{method:"POST",body:{decision:d}});await refresh();}catch(e){toast(e.message);}}
@@ -28021,7 +28734,7 @@ function modelSelector(anchor){
  const ml=$(".ml",m);
  if(!S.models.length)ml.append(el("div","pvempty",esc(l.online?"No chat models found in LM Studio.":(l.last_action||l.error||tr("lmoff")))));
  const chat=S.models.filter(x=>!/embed/i.test(x.id+x.type));
- [...chat.filter(x=>x.loaded),...chat.filter(x=>!x.loaded)].forEach(x=>{const b=el("button","mr"+(x.id===S.cfg.default_model?" sel":""),`<span class="mi">${x.loaded?flare(14,""):`<i class="dim"></i>`}</span><span class="mn">${esc(x.id)}</span><span class="mx">${x.loaded?"loaded":"on disk"}${x.context?" · "+Math.round(x.context/1024)+"k ctx":""}</span><span class="mk">${x.id===S.cfg.default_model?ic("check",13):""}</span>`);
+ [...chat.filter(x=>x.loaded),...chat.filter(x=>!x.loaded)].forEach(x=>{const b=el("button","mr"+(x.id===S.cfg.default_model?" sel":""),`<span class="mi">${MLOGO(x.id)||(x.loaded?flare(14,""):`<i class="dim"></i>`)}</span><span class="mn">${esc(x.id)}</span><span class="mx">${x.loaded?"loaded":"on disk"}${x.context?" · "+Math.round(x.context/1024)+"k ctx":""}</span><span class="mk">${x.id===S.cfg.default_model?ic("check",13):""}</span>`);
   b.onclick=()=>{setModel(x.id);m.remove();};ml.append(b);});
  document.body.append(m);AngraHorizon.mount($(".mhead",m));
  const r=anchor.getBoundingClientRect();m.style.left=Math.max(8,Math.min(innerWidth-m.offsetWidth-8,r.right-m.offsetWidth))+"px";m.style.bottom=Math.max(8,Math.min(innerHeight-r.top+8,innerHeight-m.offsetHeight-8))+"px";
@@ -28201,7 +28914,9 @@ async function refresh(){
 function wire(){
  $("#nNew").onclick=newSession;$("#nCust").onclick=()=>openModal("agents");$("#bSet").onclick=()=>openModal("settings");
  $("#nSched").onclick=()=>toast(S.cfg.language==="fa"?"زمان‌بندی هنوز در این نسخه پیاده‌سازی نشده است":"Scheduling is not implemented in this build.");
- $("#org").onclick=()=>openModal("settings");$("#tList").onclick=()=>openModal("approvals");$("#tChat").onclick=()=>toast("Code");
+ $("#org").onclick=()=>openModal("settings");const goChat=t=>{try{closeSecurity();labToggle(false);closeMenus();}catch(e){}$("#modal").classList.remove("on");$("#tChat").classList.toggle("on",t==="chat");$("#tCode").classList.toggle("on",t!=="chat");if(!S.side&&innerWidth>860){}const i=$("#inp");if(i)i.focus();};
+ $("#tList").onclick=()=>{try{closeSecurity();labToggle(false);}catch(e){}openModal("approvals");};$("#tChat").onclick=()=>goChat("chat");$("#tCode").onclick=()=>goChat("code");
+ document.addEventListener("keydown",e=>{if(e.key==="Escape"){const so=document.getElementById("secov");if(so&&so.classList.contains("on")){closeSecurity();return}const sk=document.querySelector(".skov");if(sk){const c=sk.querySelector(".skc,.mcc,.skclose");if(c)c.click();else sk.dispatchEvent(new MouseEvent("mousedown",{bubbles:true}));}}});
  $("#bSide").onclick=()=>{S.side=!S.side;layout();};$("#ly").onclick=()=>{S.side=!S.side;layout();};
  $("#bSearch").onclick=()=>openPalette("");
  $("#lr").onclick=()=>{if(!S.chain.some(isLive)||confirm("A task is still running. Close the ANGRA window anyway?"))window.close();};
@@ -28211,6 +28926,7 @@ function wire(){
  $("#bRun").onclick=()=>{S.chain.some(isLive)?cancelCur():$("#inp").focus();};
  $("#bSend").onclick=send;$("#bMic").onclick=voice;$("#vclose").onclick=vcStop;$("#vflare").onclick=()=>{if(VC.speaking){VC.speaking=false;speechSynthesis.cancel();vcListen();}};
  $("#bModel").onclick=e=>{e.stopPropagation();modelSelector(e.currentTarget);};$("#bAgent").onclick=e=>pickAgent(e.currentTarget);
+ $("#bFast").onclick=async()=>{try{S.cfg=await api("/api/settings",{method:"PUT",body:{chat_mode:S.cfg.chat_mode==="chat"?"agent":"chat"}});renderCrumb();toast(S.cfg.chat_mode==="chat"?(S.cfg.language==="fa"?"چت سریع روشن شد":"Fast chat on"):(S.cfg.language==="fa"?"چت سریع خاموش شد":"Fast chat off"));}catch(e){toast(e.message);}};
  $("#bAuto").onclick=()=>{S.askSave=!S.askSave;renderCrumb();};$("#bAttach").onclick=()=>$("#file").click();
  $("#file").onchange=async e=>{const fs=[...e.target.files];e.target.value="";
   for(const f of fs){
@@ -28268,9 +28984,9 @@ function cmds(){const f=IS_FA();return[
  {g:"tools",l:"Studio",run:()=>openStudio()},
  {g:"tools",l:"Security Studio",run:()=>openSecurity()},
  {g:"help",l:f?"میانبرهای کیبورد":"Keyboard shortcuts",k:"F1",run:()=>openHelp()}];}
-function openSecurity(){const f=document.getElementById('secif');if(!f.getAttribute('src'))f.setAttribute('src','/security');document.getElementById('secov').classList.add('on');}
+function openSecurity(){try{labToggle(false);document.getElementById('modal').classList.remove('on')}catch(e){}const f=document.getElementById('secif');if(!f.getAttribute('src'))f.setAttribute('src','/security');document.getElementById('secov').classList.add('on');}
 function closeSecurity(){document.getElementById('secov').classList.remove('on');}
-document.getElementById('secLink').addEventListener('click',e=>{e.preventDefault();openSecurity();});
+document.getElementById('secLink').addEventListener('click',e=>{e.preventDefault();e.stopPropagation();openSecurity();});
 window.addEventListener('message',e=>{if(e.origin===location.origin&&e.data&&e.data.angra==='sec-close')closeSecurity();});
 const P={el:null,items:[],i:0,help:false};
 function palEl(){if(P.el)return P.el;const e=el("div","pal",'<div class="pbox"><input id="pq" autocomplete="off" spellcheck="false"><div class="plist" id="pl"></div><div class="pfoot"><span>↑↓</span><span>Enter</span><span>Esc</span></div></div>');document.body.append(e);
@@ -28423,7 +29139,7 @@ requestAnimationFrame(loop);
 
 /* V9.2: Studio opens as its own detachable app window */
 async function openStudio(){try{const r=await fetch('/api/studio/open',{method:'POST',headers:{'X-Angra-Request':'1','Content-Type':'application/json'},credentials:'same-origin',body:'{}'});if(r.ok){const j=await r.json();if(j.opened)return}}catch(e){}window.open('/studio','_blank','noopener')}
-document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('.studio-link:not(.sec-link)');if(a){e.preventDefault();openStudio()}});
+document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('.studio-link:not(.sec-link):not(.lab-link)');if(a){e.preventDefault();openStudio()}});
 
 </script>
 <script nonce="__NONCE__">
@@ -28594,7 +29310,7 @@ async function labFix(){const name=$("#labName").value.trim()||"main.py",code=$(
  let txt=(labFA()?"[Code Lab] این کد را در سندباکس واقعاً اجرا کن، علت اصلی خطا را پیدا و درست کن و دوباره اجرا کن تا درست کار کند؛ بعد علت، اصلاح و خروجی واقعی را بگو. فایل: ":"[Code Lab] Run this code for real in the sandbox, find the ROOT cause, fix it with sandbox.edit_file and re-run until it works; then tell me the cause, the fix and the real output. File: ")+name;
  if(L)txt+="\nLast run: "+(L.status||"")+(L.diagnosis?"\n"+L.diagnosis.summary:"")+"\n"+((L.compile_stderr||"")+(L.stderr||"")).slice(-1500);
  const att=hasChat?"":"\n\n--- "+name+" ---\n```\n"+code.slice(0,15000)+"\n```";await submit(txt,att);toast(labFA()?"به Code Lab ایجنت فرستاده شد":"Sent to the Code Lab agent");}
-function labInit(){$("#bLab").innerHTML=ic("code");$("#bLab").onclick=()=>labToggle();$("#labLink").onclick=e=>{e.preventDefault();labToggle();};$("#labX").onclick=()=>labToggle(false);
+function labInit(){$("#bLab").innerHTML=ic("code");$("#bLab").onclick=()=>labToggle();$("#labLink").onclick=e=>{e.preventDefault();e.stopPropagation();closeSecurity();$("#modal").classList.remove("on");labToggle();};$("#labX").onclick=()=>labToggle(false);
  $$("#labTabs button").forEach(b=>b.onclick=()=>labTab(b.dataset.t));
  const ta=$("#labCode");ta.addEventListener("input",labGut);ta.addEventListener("scroll",()=>{$("#labGut").scrollTop=ta.scrollTop;});
  ta.addEventListener("keydown",e=>{if(e.key==="Tab"){e.preventDefault();const a=ta.selectionStart,b=ta.selectionEnd;ta.setRangeText("    ",a,b,"end");labGut();}
@@ -28709,7 +29425,7 @@ function buildTools(){
  if(q(".v105-tools"))return;const nav=q(".side .nav");if(!nav)return;
  const d=document.createElement("div");d.className="v105-tools";d.setAttribute("role","toolbar");d.setAttribute("aria-label",T("Workspace tools","ابزارهای کاری"));
  TOOLS.forEach(t=>{const b=document.createElement("button");b.type="button";const lab=T(t[1],t[2]);b.title=lab;b.setAttribute("aria-label",lab);b.innerHTML=ic(t[0])+"<span>"+escH(lab)+"</span>";
-  b.onclick=()=>{const el=t[3]();if(el)el.click();else toast(T("Still loading… try again in a moment.","در حال بارگذاری… چند لحظه دیگر دوباره تلاش کنید."));closeDrawerIfNarrow();};d.appendChild(b);});
+  b.onclick=()=>{if(t[1]==="Skills"||t[1]==="MCP"){try{closeSecurity();labToggle(false);$("#modal").classList.remove("on");}catch(e){}}const el=t[3]();if(el)el.click();else toast(T("Still loading… try again in a moment.","در حال بارگذاری… چند لحظه دیگر دوباره تلاش کنید."));closeDrawerIfNarrow();};d.appendChild(b);});
  nav.insertAdjacentElement("afterend",d);
 }
 
@@ -33771,6 +34487,1633 @@ if UI_HTML.count(_ANCHOR_LOOP) == 1 and UI_HTML.count(_ANCHOR_PDF) == 1 and "</s
     UI_HTML = UI_HTML.replace("</style>", _SHOT_CSS + "</style>", 1)
 else:
     logging.getLogger("angra").warning("V11.6: chat UI anchors not found; screenshots are still delivered as artifacts (open them from the Artifacts tab)")
+
+
+# ======================================================================
+# V12  AOIDOS ENGINE (merged) - decision models (LM Studio System One) + language models, one harness.
+# No installer, no plugin, no separate process: the engine and its harness live inside ANGRA.
+# Principle kept from Aoidos: the user loads the models; ANGRA only uses models that are ALREADY loaded
+# (it never loads, unloads or downloads anything).
+# ======================================================================
+DEC_QTYPES = ("noul", "choice", "score")
+
+
+def _dp_num(a: object) -> Optional[float]:
+    if isinstance(a, bool):
+        return None
+    if isinstance(a, (int, float)):
+        return float(a)
+    if isinstance(a, dict):
+        for k in ("probability", "prob", "p", "score", "value", "confidence"):
+            if isinstance(a.get(k), (int, float)) and not isinstance(a.get(k), bool):
+                return float(a[k])
+    return None
+
+
+def _dp_choice(a: object) -> str:
+    if isinstance(a, str):
+        return a
+    if isinstance(a, dict):
+        for k in ("choice", "selected", "answer", "label", "value", "top"):
+            if isinstance(a.get(k), str):
+                return a[k]
+        for k in ("probabilities", "scores", "options", "distribution"):
+            d = a.get(k)
+            if isinstance(d, dict) and d:
+                with contextlib.suppress(Exception):
+                    return str(max(d.items(), key=lambda kv: float(kv[1]) if not isinstance(kv[1], dict) else float(_dp_num(kv[1]) or 0))[0])
+    return ""
+
+
+class DecisionEngine:
+    """LM Studio System One client (typed noul / choice / score questions) over the already-loaded decision models."""
+    MAX_STATE = 6000
+
+    def __init__(self, core: "Core"):
+        self.core = core
+        self._lock = threading.Lock()
+        self._inv: Tuple[float, List[dict]] = (0.0, [])
+        self.stats = {"calls": 0, "errors": 0, "last_ms": 0, "last_error": ""}
+
+    def _base(self) -> str:
+        with contextlib.suppress(Exception):
+            snap = self.core.discovery.snapshot()
+            if snap.get("online") and snap.get("url"):
+                return str(snap["url"]).rstrip("/")
+        return str(self.core.config["lmstudio_url"]).rstrip("/")
+
+    def _http(self, path: str, payload: Optional[dict] = None, timeout: float = 20.0) -> dict:
+        h = {"Accept": "application/json"}
+        if payload is not None:
+            h["Content-Type"] = "application/json"
+        tok = self.core.secrets.get("lmstudio_token")
+        if tok:
+            h["Authorization"] = "Bearer " + tok
+        req = urllib.request.Request(self._base() + path, data=None if payload is None else json.dumps(payload).encode("utf-8"), headers=h,
+                                     method="GET" if payload is None else "POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = r.read(2_000_000)
+        except urllib.error.HTTPError as exc:
+            hint = " (LM Studio 0.4.26+ is required for decision models)" if exc.code == 404 else (" (API token required)" if exc.code in (401, 403) else "")
+            raise LMStudioError(f"decision API HTTP {exc.code} at {path}{hint}") from exc
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            raise LMStudioError(f"LM Studio unreachable: {exc}") from exc
+        try:
+            obj = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError as exc:
+            raise LMStudioError("invalid JSON from LM Studio") from exc
+        if not isinstance(obj, dict):
+            raise LMStudioError("unexpected response shape")
+        return obj
+
+    def inventory(self, fresh: bool = False) -> List[dict]:
+        t, inv = self._inv
+        if not fresh and time.monotonic() - t < 6 and inv:
+            return inv
+        try:
+            data = self._http("/api/v1/models", None, 6.0)
+            inv = [m for m in (data.get("models") or []) if isinstance(m, dict)]
+        except LMStudioError:
+            inv = []
+        self._inv = (time.monotonic(), inv)
+        return inv
+
+    @staticmethod
+    def _loaded(m: dict) -> bool:
+        li = m.get("loaded_instances")
+        return isinstance(li, list) and len(li) > 0
+
+    def decision_models(self) -> List[dict]:
+        out = []
+        for m in self.inventory():
+            if str(m.get("type", "")).lower() == "decision" and self._loaded(m):
+                inst = m["loaded_instances"][0]
+                out.append({"key": str(m.get("key") or ""), "name": str(m.get("display_name") or m.get("key") or "?"),
+                            "instance": str(inst.get("id") if isinstance(inst, dict) else inst or m.get("key"))})
+        return out
+
+    def decision_keys(self) -> set:
+        return {str(m.get("key")) for m in self.inventory() if str(m.get("type", "")).lower() == "decision"} | \
+               {str(m.get("display_name")) for m in self.inventory() if str(m.get("type", "")).lower() == "decision"}
+
+    def llm_models(self) -> List[str]:
+        return [str(m.get("key")) for m in self.inventory() if str(m.get("type", "")).lower() in ("llm", "vlm") and self._loaded(m)]
+
+    def available(self) -> bool:
+        return bool(self.decision_models())
+
+    def pick(self, requested: str = "") -> dict:
+        dms = self.decision_models()
+        if not dms:
+            raise LMStudioError("no decision model is loaded in LM Studio (load one; ANGRA never loads models itself)")
+        want = (requested or str(self.core.config.get("decision_model") or "")).strip().casefold()
+        if want:
+            for m in dms:
+                if want in (m["key"].casefold(), m["name"].casefold(), m["instance"].casefold()):
+                    return m
+        return dms[0]
+
+    def status(self) -> dict:
+        dms = self.decision_models()
+        return {"decision_models": [{"key": m["key"], "name": m["name"]} for m in dms], "llm_models": self.llm_models()[:12],
+                "decision_available": bool(dms), "pinned": str(self.core.config.get("decision_model") or ""), "stats": dict(self.stats)}
+
+    def ask(self, state: str, questions: dict, model: str = "", timeout: float = 60.0) -> dict:
+        if not isinstance(questions, dict) or not questions:
+            raise ApiError(400, "questions must be a non-empty object")
+        if len(questions) > 12:
+            raise ApiError(400, "at most 12 questions per call")
+        qs: Dict[str, dict] = {}
+        for qid, q in questions.items():
+            if not isinstance(q, dict) or q.get("type") not in DEC_QTYPES or not str(q.get("instructions") or "").strip():
+                raise ApiError(400, f"question '{qid}' needs type noul|choice|score and instructions")
+            d = {"type": q["type"], "instructions": str(q["instructions"])[:600]}
+            if q["type"] == "choice":
+                crit = q.get("criteria")
+                if not isinstance(crit, dict) or len(crit) < 2:
+                    raise ApiError(400, f"choice question '{qid}' needs criteria with 2+ options")
+                d["criteria"] = {str(k)[:60]: str(v)[:300] for k, v in list(crit.items())[:10]}
+            qs[re.sub(r"[^A-Za-z0-9_]", "_", str(qid))[:40]] = d
+        inst = self.pick(model)
+        if not self._lock.acquire(timeout=90):
+            raise LMStudioError("decision engine busy")
+        t0 = time.monotonic()
+        try:
+            res = self._http("/v1/systemone", {"model": inst["instance"], "state": str(state)[:self.MAX_STATE], "questions": qs}, timeout)
+            ans = res.get("answers")
+            if not isinstance(ans, dict):
+                raise LMStudioError("invalid System One response")
+            self.stats["calls"] += 1
+            self.stats["last_ms"] = int((time.monotonic() - t0) * 1000)
+            return {"model": inst["name"], "answers": ans, "usage": res.get("usage")}
+        except Exception as exc:
+            self.stats["errors"] += 1
+            self.stats["last_error"] = str(exc)[:160]
+            raise
+        finally:
+            self._lock.release()
+
+    # --- typed helpers
+    def yes(self, ans: dict, key: str) -> Optional[float]:
+        p = _dp_num(ans.get(key))
+        return None if p is None else max(0.0, min(1.0, p))
+
+
+def get_decision(core: "Core") -> DecisionEngine:
+    d = getattr(core, "_decision", None)
+    if d is None:
+        d = DecisionEngine(core)
+        core._decision = d
+    return d
+
+
+# ---- decision harness: vulnerability triage questions
+DEC_TRIAGE_Q = {
+    "real_vuln": {"type": "noul", "instructions": "Is the flagged code a REAL, exploitable security vulnerability (not a false positive)?"},
+    "user_controlled": {"type": "noul", "instructions": "Can attacker-controlled input reach the flagged code path?"},
+    "mitigated": {"type": "noul", "instructions": "Is there already an effective mitigation (validation, escaping, parameterisation, authorisation, allow-list) on this path?"},
+    "test_or_example": {"type": "noul", "instructions": "Is this only test, demo, sample or documentation code with no production impact?"},
+    "needs_human": {"type": "noul", "instructions": "Is the evidence too thin to decide, so a human reviewer must look?"},
+    "severity": {"type": "choice", "instructions": "What is the realistic severity if it is real?",
+                 "criteria": {"critical": "Remote code execution, auth bypass, or mass data exposure without preconditions",
+                              "high": "Serious data exposure or takeover with modest preconditions",
+                              "medium": "Limited impact or needs significant preconditions",
+                              "low": "Minor weakness, hard to exploit",
+                              "info": "Hygiene issue, no direct impact"}},
+}
+
+HUNT_CLASSES = {
+    "sqli": ("CWE-89", "SQL injection", "high", r"(?i)\b(select|insert|update|delete)\b[^\n]*(\+|%s|\{|\.format|\$\{|f[\"'])|\.execute\(|\.raw\(|rawQuery|createQuery"),
+    "cmdi": ("CWE-78", "OS command injection", "high", r"os\.system|subprocess\.|shell\s*=\s*True|\bexec\(|child_process|Runtime\.getRuntime|popen\(|\bsystem\("),
+    "path": ("CWE-22", "Path traversal", "high", r"\bopen\(|readFile|send_file|sendFile|path\.join|\.\./|new File\(|fopen\("),
+    "xss": ("CWE-79", "Cross-site scripting", "medium", r"innerHTML|document\.write|dangerouslySetInnerHTML|render_template_string|\|\s*safe\b|Markup\(|v-html|echo\s+\$_"),
+    "ssrf": ("CWE-918", "Server-side request forgery", "high", r"requests\.(get|post|put)|urlopen\(|\bfetch\(|axios\.|http\.get\(|curl_exec|HttpClient"),
+    "deser": ("CWE-502", "Unsafe deserialization / dynamic code execution", "high", r"pickle\.loads?|yaml\.load\(|\beval\(|marshal\.loads?|unserialize\(|ObjectInputStream|new Function\("),
+    "creds": ("CWE-798", "Hard-coded credential", "high", r"(?i)(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*['\"][^'\"]{6,}"),
+    "authz": ("CWE-285", "Missing authorization / weak crypto", "medium", r"(?i)\bmd5\b|sha1\(|verify\s*=\s*False|jwt\.decode|\bis_admin\b|Math\.random|random\.random|@(app|router)\.(route|get|post)"),
+}
+HUNT_Q = {k: {"type": "noul", "instructions": f"Does this code contain a {v[1]} vulnerability ({v[0]})?"} for k, v in HUNT_CLASSES.items()}
+_HUNT_RX = {k: re.compile(v[3]) for k, v in HUNT_CLASSES.items()}
+
+
+def dec_verdict(ans: dict, eng: DecisionEngine) -> dict:
+    real, user, mit = eng.yes(ans, "real_vuln"), eng.yes(ans, "user_controlled"), eng.yes(ans, "mitigated")
+    test, human = eng.yes(ans, "test_or_example"), eng.yes(ans, "needs_human")
+    sev = _dp_choice(ans.get("severity")).lower()
+    sev = sev if sev in SEC_SEV else ""
+    r, mi = (real if real is not None else 0.5), (mit if mit is not None else 0.3)
+    if mi >= 0.7 and r < 0.5:
+        verdict = "mitigated"
+    elif r < 0.25:
+        verdict = "false_positive"
+    elif r >= 0.75 and mi < 0.5 and (human or 0) < 0.7:
+        verdict = "confirmed"
+    elif r >= 0.5:
+        verdict = "likely"
+    else:
+        verdict = "unverified"
+    if test is not None and test >= 0.8 and verdict == "confirmed":
+        verdict = "likely"
+    fmt = lambda x: "n/a" if x is None else f"{x:.2f}"  # noqa: E731
+    return {"verdict": verdict, "real": real, "user_controlled": user, "mitigated": mit, "test": test, "needs_human": human, "severity": sev,
+            "reason": f"decision model: real={fmt(real)} reachable={fmt(user)} mitigated={fmt(mit)}" + (f" severity={sev}" if sev else "")}
+
+
+def _sec_apply_ai(f: dict, v: dict, D: Optional[dict], L: Optional[dict]) -> None:
+    """Combine static validation v with decision verdict D and language-model verdict L (either may be None)."""
+    neg, pos = ("false_positive", "mitigated"), ("confirmed", "likely")
+    dv = D["verdict"] if D else None
+    lv = str(L.get("verdict", "")).lower() if L else None
+    if D:
+        v["decision"] = {k: (round(x, 3) if isinstance(x, float) else x) for k, x in D.items() if k != "verdict"}
+        v["decision"]["verdict"] = dv
+        v["evidence"] = (v.get("evidence") or []) + [D["reason"]]
+    if L:
+        v["llm"] = {"verdict": lv, "reason": str(L.get("reason", ""))[:300], "impact": str(L.get("impact", ""))[:200], "fix": str(L.get("fix", ""))[:200]}
+        v["evidence"] = (v.get("evidence") or []) + ["model: " + v["llm"]["reason"]]
+    v["by"] = "+".join(x for x in ("static", "decision" if D else "", "llm" if L else "") if x)
+    votes = [x for x in (dv, lv) if x in neg + pos]
+    cur = v["status"]
+    if votes and all(x in neg for x in votes):
+        strong = (not D) or (D["real"] is not None and D["real"] < 0.35) or len(votes) == 2
+        if f["source"] != "taint" and cur != "confirmed" and strong:
+            v["status"] = votes[0] if len(votes) == 1 else ("mitigated" if "mitigated" in votes else "false_positive")
+    elif votes and all(x in pos for x in votes):
+        if cur == "unverified":
+            v["status"] = "likely"
+        elif cur == "likely" and (len(votes) == 2 or (D and D["real"] is not None and D["real"] >= 0.85)):
+            v["status"] = "confirmed"
+    elif len(votes) == 2:
+        v["disputed"] = True
+        v["evidence"].append("decision model and language model DISAGREE - human review recommended")
+        if cur == "confirmed":
+            v["status"] = "likely"
+    f["validation"], f["status"] = v, v["status"]
+
+
+def _sec_engine(self, run: dict) -> Tuple[bool, bool, str]:
+    """-> (use_decision, use_llm, label)"""
+    req = str((run.get("opts") or {}).get("engine") or "auto").lower()
+    dec = get_decision(self.core).available()
+    llm = bool(run.get("model")) and bool(self.mem_settings_llm(run))
+    if req == "llm":
+        dec = False
+    elif req == "decision":
+        llm = False
+    label = ("decision+llm" if dec and llm else "decision" if dec else "llm" if llm else "static")
+    return dec, llm, label
+
+
+def _sec_mem_settings_llm(self, run: dict) -> bool:
+    return True
+
+
+def _sec_pick_model_v12(self, requested: str = "") -> str:
+    core = self.core
+    if requested == "none":
+        return ""
+    if requested:
+        return requested
+    if core.config.get("default_model"):
+        return str(core.config["default_model"])
+    eng = get_decision(core)
+    llms = eng.llm_models()
+    if llms:
+        return llms[0]
+    dk = eng.decision_keys()
+    try:
+        snap = core.discovery.snapshot()
+        ids = [str(m.get("id")) for m in snap.get("models", []) if isinstance(m, dict) and not re.search("embed", str(m.get("id")) + str(m.get("type")), re.I) and str(m.get("id")) not in dk]
+        loaded = [str(m.get("id")) for m in snap.get("models", []) if isinstance(m, dict) and m.get("loaded") and str(m.get("id")) in ids]
+        return (loaded or ids or [""])[0]
+    except Exception:
+        return ""
+
+
+def _sec_l_validate_v12(self, pid: str, run: dict, ln: dict) -> None:
+    use_dec, use_llm, label = self._engine(run)
+    if label in ("llm", "static") or not use_dec:
+        return _sec_l_validate_orig(self, pid, run, ln)
+    root, m = self.root(pid), self.mem(pid)
+    saved = run.get("model")
+    run["model"] = ""  # static stage only; the hybrid stage below does the model work
+    try:
+        _sec_l_validate_orig(self, pid, run, ln)
+    finally:
+        run["model"] = saved
+    eng = get_decision(self.core)
+    cand = [f for f in m["findings"] if f["status"] in ("likely", "unverified", "confirmed") and f["source"] != "deps"]
+    cand.sort(key=lambda x: (-SEC_SEV.get(x["severity"], 0), {"unverified": 0, "likely": 1, "confirmed": 2}.get(x["status"], 3)))
+    dcap = int(run.get("opts", {}).get("decision_cap", 60))
+    lcap = int(run.get("opts", {}).get("llm_cap", 12))
+    self.step(pid, ln, f"Engine {label}: decision model triages {min(dcap, len(cand))} findings" + (f", language model cross-examines top {min(lcap, len(cand))}" if use_llm else ""), "thinking")
+    llm_done = 0
+    for i, f in enumerate(cand[:dcap]):
+        self.gate(pid)
+        D = L = None
+        try:
+            c = sec_ctx(root, f, 10)
+            code = "\n".join(f"{c['start'] + k}{'>' if c['start'] + k == f['line'] else ' '} {l}" for k, l in enumerate(c["lines"]))
+            state = (f"Static-analysis finding in code the user owns.\nTitle: {f['title']} ({f['cwe']}, {f['severity']}) rule {f['rule']}\nFile: {f['file']}:{f['line']}\n"
+                     f"Frameworks: {json.dumps(m.get('facts', {}).get('frameworks', []))}\nMessage: {f['message']}\nCode (> marks the flagged line):\n{code}")
+            D = dec_verdict(eng.ask(state, DEC_TRIAGE_Q)["answers"], eng)
+            run["explored"][1] += 1
+        except (LMStudioError, ApiError, OSError) as exc:
+            self.step(pid, ln, "Decision model unavailable, continuing: " + str(exc)[:90])
+            break
+        if use_llm and llm_done < lcap and (f["status"] != "confirmed" or D["verdict"] in ("false_positive", "mitigated", "unverified")):
+            try:
+                L = self.llm_validate(root, m, f, run["model"])
+                llm_done += 1
+                run["explored"][1] += 1
+            except (LMStudioError, ApiError, OSError):
+                use_llm = False
+        v = f["validation"] or {"status": f["status"], "evidence": []}
+        _sec_apply_ai(f, v, D, L)
+        if i % 5 == 0 or f["status"] != "likely":
+            self.step(pid, ln, f"{f['file']}:{f['line']} -> {f['status']}" + (" (disputed)" if v.get("disputed") else ""), "thinking")
+    c2 = defaultdict(int)
+    for f in m["findings"]:
+        c2[f["status"]] += 1
+    self.step(pid, ln, "Verdicts: " + ", ".join(f"{k} {v}" for k, v in sorted(c2.items())))
+    self.save(pid)
+
+
+def _hunt_chunks(root: Path, files: List[Path], cap: int) -> List[dict]:
+    out: List[dict] = []
+    for p in files:
+        text = sec_read(p) or ""
+        if not text.strip():
+            continue
+        rel = str(p.relative_to(root)).replace("\\", "/")
+        ls = text.splitlines()
+        for a in range(0, len(ls), 50):
+            seg = ls[a:a + 60]
+            body = "\n".join(seg)
+            if len(body) > 3600:
+                body = body[:3600]
+            hits = {k for k, rx in _HUNT_RX.items() if rx.search(body)}
+            if not hits:
+                continue
+            out.append({"file": rel, "start": a + 1, "lines": seg, "hits": hits, "score": len(hits) + min(len(body), 3600) / 7200.0})
+    out.sort(key=lambda c: -c["score"])
+    return out[:cap]
+
+
+def _sec_l_hunt(self, pid: str, run: dict, ln: dict) -> None:
+    """AI vulnerability hunter: decision model screens code chunks with typed questions, language model pinpoints; works with either alone."""
+    use_dec, use_llm, label = self._engine(run)
+    if not use_dec and not use_llm:
+        self.step(pid, ln, "No AI engine available (load a decision model and/or a language model in LM Studio) - hunter skipped")
+        return
+    root, m = self.root(pid), self.mem(pid)
+    eng = get_decision(self.core)
+    cap = int(run.get("opts", {}).get("hunt_cap", 90 if use_dec else 24))
+    self.step(pid, ln, f"Hunting with engine '{label}': ranking risky code regions", "thinking")
+    chunks = _hunt_chunks(root, sec_iter_files(root), cap)
+    run["explored"][0] += len({c["file"] for c in chunks})
+    self.step(pid, ln, f"{len(chunks)} code regions selected")
+    found = 0
+    existing = list(m["findings"])
+    for i, c in enumerate(chunks):
+        self.gate(pid)
+        flagged: Dict[str, float] = {}
+        code = "\n".join(f"{c['start'] + k} {l}" for k, l in enumerate(c["lines"]))[:3600]
+        if use_dec:
+            try:
+                state = f"Source file {c['file']} lines {c['start']}-{c['start'] + len(c['lines']) - 1}. Code the user owns, reviewed defensively.\n{code}"
+                ans = eng.ask(state, HUNT_Q)["answers"]
+                run["explored"][1] += 1
+                for k in HUNT_CLASSES:
+                    p = eng.yes(ans, k)
+                    if p is not None and p >= 0.55:
+                        flagged[k] = p
+            except (LMStudioError, ApiError, OSError) as exc:
+                self.step(pid, ln, "Decision model unavailable: " + str(exc)[:90])
+                use_dec = False
+                if not use_llm:
+                    break
+        if use_dec and not flagged:
+            continue
+        results: List[dict] = []
+        if use_llm:
+            hint = ", ".join(f"{HUNT_CLASSES[k][1]} (p={p:.2f})" for k, p in flagged.items()) or "any web/application vulnerability class"
+            sysmsg = ("You are a senior application-security auditor reviewing code the user owns. Report ONLY real vulnerabilities visible in the code shown; no speculation. "
+                      'Answer ONLY with JSON: {"findings":[{"line":<absolute line number>,"class":"sqli|cmdi|path|xss|ssrf|deser|creds|authz|other","severity":"critical|high|medium|low",'
+                      '"cwe":"CWE-n","title":"<=8 words","why":"<=2 sentences","fix":"<=1 sentence"}]} or {"findings":[]}.')
+            try:
+                txt = self.llm(run["model"], sysmsg, f"File {c['file']}. Screening suggests: {hint}.\nCode (line numbers are absolute):\n{code}", 700, 120)
+                run["explored"][1] += 1
+                mm = re.search(r"\{.*\}", txt, re.S)
+                for j in (json.loads(mm.group(0)).get("findings") or []) if mm else []:
+                    if isinstance(j, dict) and isinstance(j.get("line"), int) and c["start"] <= j["line"] < c["start"] + len(c["lines"]):
+                        results.append(j)
+            except (LMStudioError, ApiError, OSError):
+                use_llm = False
+            except ValueError:
+                pass
+        if not results and flagged and not use_llm:
+            for k, p in sorted(flagged.items(), key=lambda kv: -kv[1])[:2]:
+                ln_no = next((c["start"] + n for n, l in enumerate(c["lines"]) if _HUNT_RX[k].search(l)), c["start"])
+                results.append({"line": ln_no, "class": k, "severity": HUNT_CLASSES[k][2], "cwe": HUNT_CLASSES[k][0], "title": HUNT_CLASSES[k][1],
+                                "why": f"Decision model flagged this region (p={p:.2f}); needs validation.", "fix": "Review the data flow into this line."})
+        for j in results:
+            k = str(j.get("class") or "other")
+            meta = HUNT_CLASSES.get(k, ("CWE-1000", "Potential vulnerability", "medium", ""))
+            sev = str(j.get("severity") or meta[2]).lower()
+            sev = sev if sev in SEC_SEV and sev != "info" else meta[2]
+            cwe = str(j.get("cwe") or meta[0])
+            cwe = cwe if re.fullmatch(r"CWE-\d{1,5}", cwe) else meta[0]
+            line = int(j["line"])
+            if any(e["file"] == c["file"] and abs(e["line"] - line) <= 2 and e["cwe"] == cwe for e in existing):
+                continue
+            snippet = c["lines"][line - c["start"]] if 0 <= line - c["start"] < len(c["lines"]) else ""
+            f = sec_finding("AI-" + k.upper(), str(j.get("title") or meta[1])[:90], sev, cwe, c["file"], line, snippet, str(j.get("why") or meta[1])[:400],
+                            str(j.get("fix") or "Review and fix."), "ai", "medium" if (flagged and use_llm) else "low")
+            if flagged.get(k):
+                f["decision_prob"] = round(flagged[k], 3)
+            with self.lock:
+                run["new"].append(f)
+            existing.append(f)
+            found += 1
+            self.step(pid, ln, f"{c['file']}:{line} {meta[1]}", "thinking")
+        if i % 10 == 9:
+            self.step(pid, ln, f"{i + 1}/{len(chunks)} regions screened, {found} candidate findings")
+    run["_hunted"] = True
+    self.step(pid, ln, f"Hunt finished: {found} AI-found candidates (validated next)")
+
+
+_sec_merge_orig = SecStore.merge
+
+
+def _sec_merge_v12(self, pid: str, run: dict, sources: set) -> None:
+    if run.get("_hunted") and run.get("kind") in ("audit", "hunt"):
+        sources = set(sources) | {"ai"}
+    return _sec_merge_orig(self, pid, run, sources)
+
+
+_sec_l_validate_orig = SecStore.l_validate
+SecStore.mem_settings_llm = _sec_mem_settings_llm  # type: ignore[attr-defined]
+SecStore._engine = _sec_engine  # type: ignore[attr-defined]
+SecStore.pick_model = _sec_pick_model_v12  # type: ignore[method-assign]
+SecStore.l_validate = _sec_l_validate_v12  # type: ignore[method-assign]
+SecStore.l_hunt = _sec_l_hunt  # type: ignore[attr-defined]
+SecStore.merge = _sec_merge_v12  # type: ignore[method-assign]
+
+_SEC_INTENTS = {
+    "audit": "Run a full security audit of the project", "hunt": "Hunt for new vulnerabilities with the AI engine",
+    "validate": "Validate / triage existing findings", "fix": "Prepare fixes or patches", "report": "Produce the report",
+    "lab": "Run code, tests or look for bugs and crashes", "secrets": "Search for leaked secrets", "tools": "Run external security tools",
+    "chat": "Just talk, ask a question or explain something",
+}
+
+
+def _sec_static_summary(m: dict, fa: bool) -> str:
+    op = [f for f in m["findings"] if f["status"] in ("confirmed", "likely", "new", "unverified")]
+    c = defaultdict(int)
+    for f in op:
+        c[f["severity"]] += 1
+    head = ("یافته‌های باز: " if fa else "Open findings: ") + ", ".join(f"{k} {v}" for k, v in sorted(c.items(), key=lambda kv: -SEC_SEV.get(kv[0], 0))) if op else ("یافته باز نیست." if fa else "No open findings.")
+    top = "\n".join(f"- [{f['id']}] {f['severity']} {f['title']} {f['file']}:{f['line']} ({f['status']})" for f in op[:6])
+    return head + ("\n" + top if top else "")
+
+
+def _sec_chat_v12(self, pid: str, text: str, model_req: str = "", engine: str = "auto") -> dict:
+    root = self.root(pid)
+    m = self.mem(pid)
+    text = str(text or "").strip()[:4000]
+    if not text:
+        raise ApiError(400, "empty message")
+    m["messages"].append({"role": "user", "text": text, "ts": time.time()})
+    self.save(pid)
+    model = self.pick_model(model_req)
+    eopts = {"engine": engine}
+    low = text.lower()
+    fa = lang_fa(text)
+    eng = get_decision(self.core)
+    use_dec = engine != "llm" and eng.available()
+    use_llm = engine != "decision" and bool(model)
+    url = sec_web_target(text) if re.search(r"https?://|\b(web ?site|site|url|domain|ssl|tls|headers?|cors|cookie)\b|وب ?سایت|سایت|دامنه|هدر", low) else ""
+    if url:
+        run = self.start(pid, "web", model, text, dict(eopts, url=url))
+        return {"started": run["id"], "kind": "web"}
+    kind = None
+    if re.search(r"\b(hunt|find (new )?vulnerab\w*|discover)\b|شکار|پیدا کردن آسیب|کشف آسیب|آسیب[\s‌]?پذیری[\s‌]?(جدید|ها را پیدا)", low):
+        kind = "hunt"
+    elif re.search(r"\b(code ?lab|lab|bugs?|crash(?:es)?|syntax|compile|run tests?|tests?)\b|باگ|تست|کد ?لب|خطا", low):
+        kind = "lab"
+    elif re.search(r"\b(full audit|audit|scan|analy[sz]e|deep)\b|تحلیل|اسکن|بررسی کامل|ممیزی", low):
+        kind = "audit"
+    elif re.search(r"\b(validate|verify|triage)\b|اعتبار", low):
+        kind = "validate"
+    elif re.search(r"\b(fix|patch|remediat)\b|اصلاح|رفع|وصله", low):
+        kind = "fix"
+    elif re.search(r"\b(summary|brief|inline|here)\b|خلاصه|همین ?جا", low) and re.search(r"\breport\b|گزارش", low):
+        kind = None  # inline report below
+    elif re.search(r"\breport\b|گزارش", low):
+        kind = "report"
+    elif re.search(r"\btools?\b|ابزار", low) and re.search(r"\b(run|use)\b|اجرا", low):
+        kind = "tools"
+    elif re.search(r"\b(secrets?|credentials?)\b|رمز|کلید", low) and re.search(r"\b(find|scan|hunt)\b|پیدا|اسکن", low):
+        kind = "secrets"
+    intent_by = ""
+    if kind is None and use_dec and not re.search(r"\b(report|summary)\b|گزارش|خلاصه", low) and len(text) < 600:
+        try:  # the decision model routes ambiguous requests (works in any language)
+            r = eng.ask("User message to a security assistant: " + text, {"intent": {"type": "choice", "instructions": "What does the user want the assistant to DO right now?", "criteria": _SEC_INTENTS}}, timeout=30)
+            pick = _dp_choice(r["answers"].get("intent")).lower().strip()
+            if pick in _SEC_INTENTS and pick != "chat":
+                kind, intent_by = pick, r["model"]
+        except (LMStudioError, ApiError, OSError):
+            pass
+    if kind:
+        run = self.start(pid, kind, model, text, eopts)
+        return {"started": run["id"], "kind": kind}
+    report_mode = bool(re.search(r"\b(report|summary)\b|گزارش|خلاصه", low))
+    fc = m.get("facts", {})
+    top = [f for f in m["findings"] if f["status"] in ("confirmed", "likely", "new", "unverified")][:14]
+
+    def sig(f):
+        d = (f.get("validation") or {}).get("decision")
+        return f" decision(real={d.get('real')},mit={d.get('mitigated')})" if d else ""
+    ctx = (f"PROJECT {self.proj(pid)['name']} facts: {json.dumps(fc, ensure_ascii=False)[:900]}\nOPEN FINDINGS: " +
+           "; ".join(f"[{f['id']}] {f['severity']} {f['title']} {f['file']}:{f['line']} ({f['status']}{',disputed' if (f.get('validation') or {}).get('disputed') else ''}){sig(f)}" for f in top) +
+           "\nNOTES: " + " | ".join(n["text"] for n in m["notes"][-8:]) + "\nCODE SNIPPETS:\n" + "\n---\n".join(self.retrieve(root, text)))
+    hist = [x for x in m["messages"][-9:-1]]
+    sysmsg = ("You are ANGRA Security Studio's analyst: a local application-security engine that works with a decision model (typed probability triage) and a language model (explanation). "
+              "Your main job is finding and validating vulnerabilities; chat is the interface. Answer from the project context; cite file:line and finding ids; never invent code or results; defensive guidance only (no weaponised exploits). "
+              "Be natural and helpful: answer the question directly, a few short paragraphs or bullets at most, no filler. "
+              + ("The user wants a REPORT here in chat: write a compact markdown report - Summary, Top risks (severity, file:line, impact), Evidence (static / decision-model / model verdict), Fixes in priority order, Next steps. " if report_mode else "")
+              + "When work is needed, tell the user the exact command (scan / hunt / lab / fix / validate / scan https://site). Reply in the user's language.")
+    t0 = time.time()
+    run = {"id": uuid.uuid4().hex[:8], "kind": "chat", "status": "running", "prompt": text, "started": t0, "ended": None, "lanes": [], "new": [], "model": model, "opts": eopts, "summary": "", "explored": [0, 0]}
+    with self.lock:
+        if self.runs.get(pid, {}).get("status") == "running":
+            raise ApiError(409, "agents are already running on this project")
+        self.runs[pid] = run
+    ln = self.new_lane(run, "Analyst", "chat", 0)
+
+    def go():
+        used = "static"
+        try:
+            self.step(pid, ln, "Retrieving context from project memory and code", "working")
+            if not use_llm:
+                raise LMStudioError("no language model")
+            self.step(pid, ln, "Reasoning", "thinking")
+            msgs = "\n".join(f"{x['role']}: {x['text'][:600]}" for x in hist)
+            ans = self.llm(model, sysmsg, f"{ctx}\n\nCONVERSATION:\n{msgs}\n\nuser: {text}", 1500 if report_mode else 600, 220 if report_mode else 150)
+            ans = re.sub(r"\n{3,}", "\n\n", (ans or "").strip())[:6000]
+            ans = sec_chat_lab_check(self.core, pid, ans)
+            used = "llm" + ("+decision" if use_dec else "")
+        except (LMStudioError, ApiError, OSError) as exc:
+            base = _sec_static_summary(m, fa)
+            ans = (("مدل زبانی در دسترس نیست؛ خلاصه از حافظه پروژه:\n" if fa else "No language model available; summary from project memory:\n") + base +
+                   ("\nدستورها: scan / hunt / validate / fix." if fa else "\nCommands: scan, hunt, validate, fix.") + (f" ({str(exc)[:60]})" if not use_llm and False else ""))
+        except TaskCancelled:
+            ans = "Stopped."
+        except Exception as exc:
+            log.exception("security chat")
+            ans = "Error: " + str(exc)[:120]
+        run["status"], run["ended"] = "done", time.time()
+        self.end_lane(ln)
+        self.touch(pid)
+        m["messages"].append({"role": "assistant", "text": ans or "(empty answer)", "ts": time.time(), "meta": {"thought": fmt_dur(time.time() - t0), "engine": used}})
+        self.save(pid)
+    threading.Thread(target=go, daemon=True, name="angra-sec-chat").start()
+    return {"started": run["id"], "kind": "chat"}
+
+
+SecStore.chat = _sec_chat_v12  # type: ignore[method-assign]
+
+# ---- HTTP: engine status, models, ask
+def h_sec_models_v12(self, st, match, query):
+    eng = get_decision(self.core)
+    dk = eng.decision_keys()
+    snap = self.core.discovery.snapshot()
+    llms = [str(m.get("id")) for m in snap.get("models", []) if isinstance(m, dict) and not re.search("embed", str(m.get("id")) + str(m.get("type")), re.I) and str(m.get("id")) not in dk]
+    self.send_json(200, {"models": llms, "default": st.pick_model(""), "engine": eng.status()})
+
+
+def h_dec_status(self, match, query):
+    self.send_json(200, get_decision(self.core).status())
+
+
+def h_dec_ask(self, match, query):
+    o = self.read_json()
+    if not isinstance(o, dict):
+        raise ApiError(400, "body must be a JSON object")
+    try:
+        self.send_json(200, get_decision(self.core).ask(str(o.get("state") or ""), o.get("questions"), str(o.get("model") or "")))
+    except LMStudioError as exc:
+        raise ApiError(503, str(exc))
+
+
+Handler.r_sec_models = _sec_h(h_sec_models_v12)  # type: ignore[attr-defined]
+Handler.r_dec_status = h_dec_status  # type: ignore[attr-defined]
+Handler.r_dec_ask = h_dec_ask  # type: ignore[attr-defined]
+ROUTES += [
+    ("GET", re.compile(r"/api/decision/status"), "r_dec_status", True),
+    ("POST", re.compile(r"/api/decision/ask"), "r_dec_ask", True),
+]
+
+
+# ---- Studio / Code Lab / every agent: decision tools in the gateway harness
+def decision_register_v12(g: "ToolGateway") -> None:
+    eng = get_decision(g.core)
+
+    def t_status(ctx, a):
+        return eng.status()
+
+    def t_assess(ctx, a):
+        qs = a.get("questions")
+        if not isinstance(qs, dict):
+            q = str(a.get("question") or "").strip()
+            if not q:
+                raise ToolError("give question (yes/no) or questions {id:{type,instructions,criteria?}}", "invalid")
+            kind = str(a.get("kind") or "yesno")
+            opts = a.get("options")
+            qs = ({"answer": {"type": "choice", "instructions": q, "criteria": {str(o): str(o) for o in opts}}} if kind == "choice" and isinstance(opts, list) and len(opts) >= 2
+                  else {"answer": {"type": "score" if kind == "score" else "noul", "instructions": q}})
+        try:
+            r = eng.ask(str(a.get("state") or ""), qs, str(a.get("model") or ""))
+        except LMStudioError as exc:
+            raise ToolError(str(exc), "unavailable")
+        r["note"] = "Probabilities are model estimates, not guarantees. Verify with real tools before acting."
+        return r
+    g.add(ToolSpec("decision.status", 1, "Decision engine: which decision models (LM Studio System One) and language models are loaded right now.",
+                   _obj({}), "READ", True, "none", 20, 4000, "none", t_status))
+    g.add(ToolSpec("decision.assess", 1,
+                   "Decision engine: ask the loaded DECISION model typed questions about a situation, code or finding and get calibrated probabilities. "
+                   "Use it for fast triage next to your own reasoning: is this a real vulnerability, which option fits, how risky is it. Give state (the evidence text, <=6000 chars) and either "
+                   "question + kind (yesno|choice|score, options for choice) or questions {id:{type:noul|choice|score,instructions,criteria}}.",
+                   _obj({"state": _s(6000), "question": _s(600), "kind": {"type": "string", "maxLength": 8, "enum": ["yesno", "choice", "score"]},
+                         "options": {"type": "array", "items": _s(80), "maxItems": 8}, "questions": {"type": "object"}, "model": _s(120)}, ["state"]),
+                   "ANALYZE", True, "none", 90, 12000, "none", t_assess))
+
+
+_orig_register_builtin_v12 = ToolGateway._register_builtin
+
+
+def _register_builtin_v12(self) -> None:
+    _orig_register_builtin_v12(self)
+    decision_register_v12(self)
+
+
+ToolGateway._register_builtin = _register_builtin_v12  # type: ignore[method-assign]
+
+
+
+# ======================================================================
+# V12.1  MISSION LEDGER + INDEPENDENT VERIFICATION ENGINE + HONESTY GUARD
+#  - Mission ledger: append-only event history per task (goal, plan, decisions, hypotheses, evidence, facts, claims, tool outcomes, conflicts).
+#  - Temporal Context Reconstruction: mission.recall rebuilds WHY/what-failed/what-changed from raw events at any point (no lossy summary).
+#  - Verification engine: verify.run checks claims independently (syntax, contracts, math, files, JSON, tests, real run, HTTP, decision model).
+#  - Honesty guard: the final answer is audited; unverified or failed claims are never presented as done.
+#  - Difficulty routing: simple -> answer fast; hard -> independent solution paths; very complex -> staged multi-step search.
+# Zero extra model calls: everything here is deterministic code (the decision model is used only when you ask for it).
+# ======================================================================
+import ast as _ast
+import math as _math
+
+_MISSION_KINDS = ("goal", "plan", "decision", "hypothesis", "evidence", "fact", "claim", "step_done", "resolve", "note")
+_NEG_RX = re.compile(r"\b(not|no|never|cannot|can't|isn't|doesn't|don't|fails?|failed|false|without|broken)\b|نیست|نشد|ندارد|ناموفق|نمی|اشتباه", re.I)
+_DONE_RX = re.compile(r"\b(done|fixed|implemented|tested|verified|passes|passed|works|working|created|saved|completed|resolved|deployed|ran|installed)\b|انجام شد|تمام شد|رفع شد|تست شد|درست شد|ساخته شد|کار می‌کند|کار میکند|اجرا شد|حل شد|ذخیره شد|اصلاح شد", re.I)
+
+
+def _m_toks(s: str) -> set:
+    return set(re.findall(r"[\w\u0600-\u06FF]{3,}", str(s).lower()))
+
+
+class MissionLedger:
+    """Append-only JSONL history per task; every query re-reads raw events (never a stored summary)."""
+    _cache: Dict[str, "MissionLedger"] = {}
+    _glock = threading.Lock()
+
+    def __init__(self, core: "Core", tid: str):
+        self.dir = core.data / "missions"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.path = self.dir / (re.sub(r"[^0-9a-zA-Z_-]", "", tid)[:64] + ".jsonl")
+        self.lock = threading.RLock()
+        self.ev: List[dict] = []
+        if self.path.exists():
+            with contextlib.suppress(OSError):
+                for ln_ in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    with contextlib.suppress(ValueError):
+                        self.ev.append(json.loads(ln_))
+
+    @classmethod
+    def of(cls, core: "Core", tid: str) -> "MissionLedger":
+        with cls._glock:
+            m = cls._cache.get(tid)
+            if m is None:
+                if len(cls._cache) > 64:
+                    cls._cache.pop(next(iter(cls._cache)))
+                m = cls._cache[tid] = MissionLedger(core, tid)
+            return m
+
+    def add(self, kind: str, text: str, refs: Optional[List[str]] = None, **extra) -> dict:
+        with self.lock:
+            e = {"id": f"e{len(self.ev) + 1}", "ts": round(time.time(), 2), "kind": kind, "text": str(text)[:1200], "refs": [str(r) for r in (refs or [])][:8]}
+            e.update({k: v for k, v in extra.items() if v is not None})
+            self.ev.append(e)
+            with contextlib.suppress(OSError):
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(e, ensure_ascii=False) + "\n")
+            return e
+
+    def get(self, eid: str) -> Optional[dict]:
+        return next((e for e in self.ev if e["id"] == eid), None)
+
+    def conflicts_for(self, e: dict) -> List[dict]:
+        """Heuristic contradiction check of a new fact/evidence/decision against earlier ones (opposite polarity, or same subject with different numbers)."""
+        out = []
+        tn = _m_toks(e["text"])
+        nums = set(re.findall(r"\d+(?:\.\d+)?", e["text"]))
+        for o in self.ev[:-1]:
+            if o["kind"] not in ("fact", "evidence", "decision") or o.get("superseded") or o["id"] == e["id"]:
+                continue
+            on = _m_toks(o["text"])
+            if not tn or not on:
+                continue
+            j = len(tn & on) / max(1, len(tn | on))
+            onums = set(re.findall(r"\d+(?:\.\d+)?", o["text"]))
+            if (j >= 0.45 and bool(_NEG_RX.search(e["text"])) != bool(_NEG_RX.search(o["text"]))) or (j >= 0.6 and nums and onums and nums != onums):
+                out.append(o)
+        return out[:3]
+
+    def chain(self, eid: str, depth: int = 4) -> List[dict]:
+        """Everything that led to / depends on an event: refs followed both ways."""
+        seen, order, frontier = set(), [], [eid]
+        for _ in range(depth):
+            nxt = []
+            for x in frontier:
+                if x in seen:
+                    continue
+                seen.add(x)
+                e = self.get(x)
+                if not e:
+                    continue
+                order.append(e)
+                nxt += e.get("refs", []) + [o["id"] for o in self.ev if x in o.get("refs", [])]
+            frontier = nxt
+        return sorted(order, key=lambda e: e["ts"])
+
+    def recall(self, query: str = "", kinds: Optional[List[str]] = None, limit: int = 12, why: str = "") -> dict:
+        with self.lock:
+            if why:
+                ch = self.chain(why)
+                return {"mode": "why", "target": why, "events": [self._v(e) for e in ch][:limit * 2]}
+            q = _m_toks(query)
+            n = len(self.ev) or 1
+            sc = []
+            for i, e in enumerate(self.ev):
+                if kinds and e["kind"] not in kinds:
+                    continue
+                s = len(q & _m_toks(e["text"])) * 3 + (1.5 if e["kind"] in ("decision", "hypothesis", "conflict", "verification") else 0) + i / n
+                if e.get("status") == "failed":
+                    s += 1.0
+                if s > (0.9 if q else 0):
+                    sc.append((s, e))
+            top = sorted(sc, key=lambda x: -x[0])[:limit]
+            ids = {e["id"] for _, e in top}
+            for _, e in list(top)[:4]:  # pull in the linked reasoning chain of the best hits
+                for c in self.chain(e["id"], 2):
+                    ids.add(c["id"])
+            evs = sorted((e for e in self.ev if e["id"] in ids), key=lambda e: e["ts"])[:limit * 2]
+            return {"mode": "recall", "query": query, "events": [self._v(e) for e in evs], "total_events": len(self.ev)}
+
+    @staticmethod
+    def _v(e: dict) -> dict:
+        d = {"id": e["id"], "t": time.strftime("%H:%M:%S", time.localtime(e["ts"])), "kind": e["kind"], "text": e["text"][:500]}
+        for k in ("status", "reason", "refs", "ok", "tool", "verdict", "superseded"):
+            if e.get(k) not in (None, [], ""):
+                d[k] = e[k]
+        return d
+
+    def state(self) -> dict:
+        with self.lock:
+            ev = self.ev
+            goal = next((e["text"] for e in reversed(ev) if e["kind"] == "goal"), "")
+            plan = next((e for e in reversed(ev) if e["kind"] == "plan"), None)
+            done = {r for e in ev if e["kind"] == "step_done" for r in ([e["text"][:3]] + e.get("refs", []))}
+            hyps = [e for e in ev if e["kind"] == "hypothesis"]
+            claims = [e for e in ev if e["kind"] == "claim"]
+            resolved = {r for e in ev if e["kind"] == "resolve" for r in e.get("refs", [])}
+            conf = [e for e in ev if e["kind"] == "conflict" and e["id"] not in resolved]
+            tools = [e for e in ev if e["kind"] == "tool"]
+            last_ok = next((e for e in reversed(tools) if e.get("ok") and e.get("strong")), None)
+            return {"goal": goal, "plan": (plan or {}).get("text", ""), "plan_steps_done": len(done),
+                    "open_hypotheses": [self._v(e) for e in hyps if e.get("status", "open") == "open"][-6:],
+                    "failed_hypotheses": [self._v(e) for e in hyps if e.get("status") == "failed"][-8:],
+                    "confirmed": [self._v(e) for e in hyps if e.get("status") == "confirmed"][-5:],
+                    "claims": {s: [self._v(e) for e in claims if e.get("status", "unverified") == s][-6:] for s in ("verified", "unverified", "failed")},
+                    "unresolved_conflicts": [self._v(e) for e in conf][-4:],
+                    "recent_tool_failures": [self._v(e) for e in tools if not e.get("ok")][-4:],
+                    "last_real_success": self._v(last_ok) if last_ok else None, "events": len(ev)}
+
+    def brief(self) -> str:
+        s = self.state()
+        if not s["events"]:
+            return ""
+        out = ["MISSION STATE (from the ledger, authoritative; call mission.recall for details/why):"]
+        if s["goal"]:
+            out.append("goal: " + s["goal"][:240])
+        if s["plan"]:
+            out.append(f"plan ({s['plan_steps_done']} steps done): " + s["plan"][:300])
+        if s["failed_hypotheses"]:
+            out.append("FAILED paths (do not retry blindly): " + " | ".join(f"{h['id']} {h['text'][:80]} [{h.get('reason', '')[:60]}]" for h in s["failed_hypotheses"][-4:]))
+        if s["open_hypotheses"]:
+            out.append("open hypotheses: " + " | ".join(f"{h['id']} {h['text'][:80]}" for h in s["open_hypotheses"][-3:]))
+        c = s["claims"]
+        out.append(f"claims: {len(c['verified'])} verified, {len(c['unverified'])} UNVERIFIED, {len(c['failed'])} FAILED")
+        if s["unresolved_conflicts"]:
+            out.append("UNRESOLVED CONFLICTS: " + " | ".join(h["text"][:90] for h in s["unresolved_conflicts"]))
+        return "\n".join(out)[:1800]
+
+
+# ---- difficulty routing (deterministic, no model call)
+def mission_difficulty(prompt: str) -> str:
+    p = str(prompt or "")
+    s = 0
+    s += 1 if len(p) > 300 else 0
+    s += 1 if len(p) > 900 else 0
+    s += min(3, len(re.findall(r"(?i)\b(and then|after that|also|multiple|several|all files|across|every|each|migrate|refactor|architecture|end[- ]to[- ]end|pipeline|prove|root cause|vulnerabilit\w+|audit|investigate|debug)\b|سپس|بعد از آن|همه فایل|چند مرحله|ریشه|آسیب[\s‌]?پذیری|بررسی کامل|معماری|اشکال[\s‌]?زدایی", p)))
+    s += 1 if len(re.findall(r"(?m)^\s*(?:[-*\d]+[.)]?)\s+\S", p)) >= 4 else 0
+    s += 1 if len(re.findall(r"[\w./\\-]+\.(?:py|js|ts|java|go|rs|cpp|c|cs|php|rb|json|yaml|yml|md)\b", p)) >= 3 else 0
+    return "simple" if s <= 1 else ("hard" if s <= 3 else "very_complex")
+
+
+MISSION_PROTOCOL = (
+    "\nMISSION PROTOCOL (harness-enforced honesty): never state that something was done, fixed, tested or works unless a tool result in THIS task proves it. "
+    "Use mission.log to record goal/plan/decision/hypothesis/evidence/fact (refs link a decision to the evidence behind it); close dead ends with mission.update_hypothesis (failed + reason). "
+    "Register every success claim with verify.run (independent checks: python_syntax, contract, math, file_exists, file_contains, json_valid, tests, run, http, decision) and report its verdict as-is. "
+    "If context feels lost or something conflicts with earlier knowledge, call mission.recall (query, or why=<event id>) instead of guessing; recall rebuilds history from raw events. "
+    "Unverified or failed items must be reported as unverified or failed, plainly."
+)
+_MISSION_LEVEL = {
+    "simple": "\nDIFFICULTY: simple - answer directly and quickly; no planning ceremony, no ledger writes unless you changed something.",
+    "hard": ("\nDIFFICULTY: hard - before committing, produce THREE independent solution paths (different approaches, not variations), log each as a hypothesis, run the cheapest discriminating check, "
+             "drop failed paths with mission.update_hypothesis, then build the survivor and verify it with verify.run."),
+    "very_complex": ("\nDIFFICULTY: very complex - work in stages: mission.log kind=plan with 5-12 small steps; per step gather evidence from SEVERAL files/sources, log facts, verify, then mark step_done. "
+                     "After every failed hypothesis re-read the ledger (mission.recall) and revisit earlier paths for contradictions before choosing the next. Do not stop to ask for guidance; continue until verified or genuinely blocked, then say exactly what blocks."),
+}
+
+
+def mission_guidance(core: "Core", task: dict, fast: bool) -> str:
+    if fast:
+        return ""
+    lvl = mission_difficulty(str(task.get("prompt") or ""))
+    led = MissionLedger.of(core, str(task["id"]))
+    if not led.ev and lvl != "simple":
+        led.add("goal", str(task.get("prompt") or "")[:600], difficulty=lvl)
+    return MISSION_PROTOCOL + _MISSION_LEVEL[lvl] + (("\n" + led.brief()) if led.ev else "")
+
+
+# ---- verification engine
+_SAFE_FN = {"sqrt": _math.sqrt, "sin": _math.sin, "cos": _math.cos, "tan": _math.tan, "log": _math.log, "log10": _math.log10, "exp": _math.exp, "abs": abs, "pi": _math.pi, "e": _math.e,
+            "floor": _math.floor, "ceil": _math.ceil, "min": min, "max": max, "round": round}
+
+
+def safe_math(expr: str) -> float:
+    def ev(n):
+        if isinstance(n, _ast.Expression):
+            return ev(n.body)
+        if isinstance(n, _ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+            return n.value
+        if isinstance(n, _ast.BinOp) and isinstance(n.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div, _ast.Pow, _ast.Mod, _ast.FloorDiv)):
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, _ast.Pow) and (abs(b) > 400 or abs(a) > 1e9):
+                raise ValueError("exponent too large")
+            return {_ast.Add: lambda: a + b, _ast.Sub: lambda: a - b, _ast.Mult: lambda: a * b, _ast.Div: lambda: a / b, _ast.Pow: lambda: a ** b, _ast.Mod: lambda: a % b, _ast.FloorDiv: lambda: a // b}[type(n.op)]()
+        if isinstance(n, _ast.UnaryOp) and isinstance(n.op, (_ast.USub, _ast.UAdd)):
+            return -ev(n.operand) if isinstance(n.op, _ast.USub) else ev(n.operand)
+        if isinstance(n, _ast.Name) and n.id in _SAFE_FN and not callable(_SAFE_FN[n.id]):
+            return _SAFE_FN[n.id]
+        if isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name) and n.func.id in _SAFE_FN and callable(_SAFE_FN[n.func.id]) and not n.keywords:
+            return _SAFE_FN[n.func.id](*[ev(a) for a in n.args])
+        raise ValueError("unsupported expression")
+    return float(ev(_ast.parse(str(expr).strip(), mode="eval")))
+
+
+def _v_path(ctx: "ToolContext", p: str) -> Path:
+    roots = [lab_root_for(ctx.core, ctx.task["id"])]
+    ws = ctx.workspace or {}
+    for k in ("root", "path"):
+        if ws.get(k):
+            roots.append(Path(str(ws[k])))
+    raw = Path(str(p))
+    for r in roots:
+        cand = (raw if raw.is_absolute() else r / raw).resolve()
+        with contextlib.suppress(ValueError):
+            cand.relative_to(r.resolve())
+            if cand.exists():
+                return cand
+    raise ToolError(f"path not found inside the sandbox or workspace: {str(p)[:120]}", "not_found")
+
+
+def _v_check(ctx: "ToolContext", c: dict) -> dict:
+    t = str(c.get("type") or "")
+    r = {"type": t, "ok": False, "strong": True, "detail": ""}
+    try:
+        if t == "python_syntax":
+            src = c.get("code") if c.get("code") else _v_path(ctx, c.get("path", "")).read_text(encoding="utf-8", errors="replace")
+            tree = _ast.parse(src)
+            compile(src, "<verify>", "exec")
+            names = {n.id for n in _ast.walk(tree) if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Store)} | {a.arg for n in _ast.walk(tree) if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef)) for a in n.args.args}
+            names |= {a.asname or a.name.split(".")[0] for n in _ast.walk(tree) if isinstance(n, (_ast.Import, _ast.ImportFrom)) for a in n.names}
+            names |= {n.name for n in _ast.walk(tree) if isinstance(n, (_ast.FunctionDef, _ast.ClassDef, _ast.AsyncFunctionDef))}
+            import builtins as _b
+            undef = sorted({n.id for n in _ast.walk(tree) if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Load) and n.id not in names and not hasattr(_b, n.id)})
+            r["ok"], r["detail"] = not undef, ("syntax ok" if not undef else "possibly undefined names: " + ", ".join(undef[:8]))
+        elif t == "contract":
+            tree = _ast.parse(_v_path(ctx, c.get("path", "")).read_text(encoding="utf-8", errors="replace"))
+            sym = str(c.get("symbol") or "")
+            node = next((n for n in _ast.walk(tree) if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)) and n.name == sym), None)
+            if node is None:
+                r["detail"] = f"symbol '{sym}' not found"
+            else:
+                params = [a.arg for a in node.args.args] if not isinstance(node, _ast.ClassDef) else []
+                want = [str(x) for x in (c.get("args") or [])]
+                miss = [x for x in want if x not in params] if not isinstance(node, _ast.ClassDef) else []
+                untyped = [a.arg for a in node.args.args if a.annotation is None and a.arg not in ("self", "cls")] if (c.get("typed") and not isinstance(node, _ast.ClassDef)) else []
+                r["ok"] = not miss and not untyped
+                r["detail"] = f"{sym}({', '.join(params)})" + (f" missing args: {miss}" if miss else "") + (f" untyped: {untyped}" if untyped else "")
+        elif t == "math":
+            a, b = safe_math(str(c.get("expr"))), safe_math(str(c.get("expected")))
+            tol = float(c.get("tol") or 1e-9)
+            r["ok"] = abs(a - b) <= tol * max(1.0, abs(b))
+            r["detail"] = f"{a} vs {b}"
+        elif t == "file_exists":
+            p = _v_path(ctx, c.get("path", ""))
+            r["ok"], r["detail"] = p.is_file() and p.stat().st_size > 0, f"{p.name} {p.stat().st_size} bytes"
+        elif t == "file_contains":
+            txt = _v_path(ctx, c.get("path", "")).read_text(encoding="utf-8", errors="replace")
+            pat = str(c.get("text") or c.get("regex") or "")
+            r["ok"] = bool(re.search(pat, txt)) if c.get("regex") else pat in txt
+            r["detail"] = "found" if r["ok"] else "pattern not found"
+        elif t == "json_valid":
+            src = c.get("text") if c.get("text") else _v_path(ctx, c.get("path", "")).read_text(encoding="utf-8", errors="replace")
+            obj = json.loads(src)
+            r["ok"], r["detail"] = True, type(obj).__name__
+        elif t in ("tests", "run"):
+            a = {"mode": "test" if t == "tests" else "run"}
+            for k in ("path", "language", "code", "filename", "stdin", "args"):
+                if c.get(k):
+                    a[k] = c[k]
+            res = lab_run(ctx.core, lab_root_for(ctx.core, ctx.task["id"]), a, ctx.cancel, ctx.task["id"], "verify")
+            ok = res.get("exit_code") == 0 and not res.get("timed_out")
+            exp = c.get("expect_stdout")
+            if exp and ok:
+                ok = str(exp) in str(res.get("stdout", ""))
+            r["ok"], r["detail"] = ok, f"exit={res.get('exit_code')} " + (str(res.get("stderr") or res.get("stdout") or "")[-240:].replace("\n", " | "))
+        elif t == "http":
+            res = lab_http({"url": c.get("url"), "method": c.get("method"), "body": c.get("body")})
+            code = res.get("status") or res.get("code")
+            want = int(c.get("status") or 200)
+            ok = code == want and (not c.get("contains") or str(c["contains"]) in json.dumps(res, default=str))
+            r["ok"], r["detail"] = ok, f"HTTP {code}"
+        elif t == "decision":
+            eng = get_decision(ctx.core)
+            ans = eng.ask(str(c.get("state") or ""), {"holds": {"type": "noul", "instructions": str(c.get("question") or "Does the evidence support the claim?")}})["answers"]
+            p = eng.yes(ans, "holds")
+            r["ok"], r["strong"], r["detail"] = (p is not None and p >= float(c.get("min_p") or 0.75)), False, f"decision model p={p}"
+        else:
+            r["detail"] = "unknown check type"
+    except ToolError as exc:
+        r["detail"] = str(exc)[:200]
+    except (SyntaxError, ValueError, OSError, ZeroDivisionError, LMStudioError, ApiError) as exc:
+        r["detail"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    return r
+
+
+def mission_register_v121(g: "ToolGateway") -> None:
+    core = g.core
+    L = lambda ctx: MissionLedger.of(ctx.core, str(ctx.task["id"]))  # noqa: E731
+
+    def t_log(ctx, a):
+        kind = str(a.get("kind") or "note")
+        if kind not in _MISSION_KINDS:
+            raise ToolError("kind must be one of " + ", ".join(_MISSION_KINDS), "invalid")
+        led = L(ctx)
+        for rid in a.get("refs") or []:
+            if not led.get(str(rid)):
+                raise ToolError(f"unknown ref '{rid}' (use ids from mission.recall / earlier mission.log results)", "invalid")
+        e = led.add(kind, str(a.get("text") or ""), a.get("refs"), status=("open" if kind == "hypothesis" else None))
+        out = {"id": e["id"], "kind": kind}
+        if kind in ("fact", "evidence", "decision"):
+            cs = led.conflicts_for(e)
+            for o in cs:
+                led.add("conflict", f"{e['id']} contradicts {o['id']}: new '{e['text'][:140]}' vs earlier '{o['text'][:140]}'", [e["id"], o["id"]])
+            if cs:
+                out["conflicts"] = [{"with": o["id"], "earlier": o["text"][:200]} for o in cs]
+                out["action"] = "New information conflicts with earlier knowledge: verify which is true, then mission.log kind=resolve with refs of the conflict."
+        return out
+
+    def t_hyp(ctx, a):
+        led, hid = L(ctx), str(a.get("id") or "")
+        h = led.get(hid)
+        if not h or h["kind"] != "hypothesis":
+            raise ToolError("id is not a hypothesis", "invalid")
+        st = str(a.get("status") or "")
+        if st not in ("failed", "confirmed", "abandoned"):
+            raise ToolError("status must be failed|confirmed|abandoned", "invalid")
+        h["status"], h["reason"] = st, str(a.get("reason") or "")[:300]
+        led.add("note", f"hypothesis {hid} -> {st}: {h['reason']}", [hid] + [str(x) for x in (a.get("refs") or [])], status=st)
+        with led.lock, contextlib.suppress(OSError):
+            led.path.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in led.ev), encoding="utf-8")
+        return {"id": hid, "status": st}
+
+    def t_recall(ctx, a):
+        return L(ctx).recall(str(a.get("query") or ""), a.get("kinds"), int(a.get("limit") or 12), str(a.get("why") or ""))
+
+    def t_state(ctx, a):
+        return L(ctx).state()
+
+    def t_verify(ctx, a):
+        led = L(ctx)
+        checks = a.get("checks")
+        if not isinstance(checks, list) or not checks:
+            raise ToolError("checks must be a non-empty array", "invalid")
+        res = [_v_check(ctx, c) for c in checks[:8] if isinstance(c, dict)]
+        strong = [x for x in res if x["strong"]]
+        verdict = ("failed" if any(not x["ok"] for x in strong) else "verified" if strong and all(x["ok"] for x in strong) else "unverified")
+        if verdict != "failed" and any(not x["ok"] for x in res):
+            verdict = "unverified"
+        claim = led.add("claim", str(a.get("claim") or "")[:500], status=verdict, strong=bool(strong))
+        led.add("note", f"verification of {claim['id']}: {verdict}; " + "; ".join(f"{x['type']}={'ok' if x['ok'] else 'FAIL'}" for x in res), [claim["id"]], verdict=verdict)
+        return {"claim_id": claim["id"], "verdict": verdict, "checks": res,
+                "rule": "verified needs at least one strong independent check and no failures; decision-model checks are weak evidence only. Report this verdict exactly."}
+    g.add(ToolSpec("mission.log", 1, "Mission ledger: record goal | plan | decision | hypothesis | evidence | fact | step_done | resolve | note. refs link to earlier event ids "
+                   "(a decision should reference the evidence behind it). Facts/evidence are auto-checked for contradictions with earlier ones.",
+                   _obj({"kind": {"type": "string", "maxLength": 12, "enum": list(_MISSION_KINDS)}, "text": _s(1200), "refs": {"type": "array", "items": _s(12), "maxItems": 8}}, ["kind", "text"]),
+                   "READ", False, "none", 15, 3000, "none", t_log))
+    g.add(ToolSpec("mission.update_hypothesis", 1, "Close a hypothesis as failed (with the reason/evidence) | confirmed | abandoned so dead ends are never retried blindly.",
+                   _obj({"id": _s(12), "status": {"type": "string", "maxLength": 10, "enum": ["failed", "confirmed", "abandoned"]}, "reason": _s(300), "refs": {"type": "array", "items": _s(12), "maxItems": 6}}, ["id", "status"]),
+                   "READ", False, "none", 15, 2000, "none", t_hyp))
+    g.add(ToolSpec("mission.recall", 1, "Temporal Context Reconstruction: rebuild history from the raw ledger. query = topic (what failed? what changed the decision? latest status of X?); "
+                   "why = an event id -> the full chain of evidence/hypotheses behind it. Use instead of guessing when context was compacted or information conflicts.",
+                   _obj({"query": _s(300), "why": _s(12), "kinds": {"type": "array", "items": _s(14), "maxItems": 8}, "limit": _i(1, 30)}), "READ", True, "none", 15, 12000, "none", t_recall))
+    g.add(ToolSpec("mission.state", 1, "Current real mission state from the ledger: goal, plan progress, open/failed/confirmed hypotheses, verified vs unverified vs failed claims, conflicts, last real success.",
+                   _obj({}), "READ", True, "none", 15, 8000, "none", t_state))
+    g.add(ToolSpec("verify.run", 1,
+                   "Independent verification engine. Register a claim and prove it with checks (max 8): python_syntax{path|code}, contract{path,symbol,args[],typed}, math{expr,expected,tol}, "
+                   "file_exists{path}, file_contains{path,text|regex}, json_valid{path|text}, tests{path|language}, run{path|code,expect_stdout}, http{url,status,contains} (localhost), "
+                   "decision{state,question} (weak). Returns verified | unverified | failed. Never claim success beyond this verdict.",
+                   _obj({"claim": _s(500), "checks": {"type": "array", "items": {"type": "object"}, "maxItems": 8}}, ["claim", "checks"]),
+                   "PROPOSE", False, "sandbox", 240, 14000, "none", t_verify))
+
+
+_orig_register_builtin_v121 = ToolGateway._register_builtin
+
+
+def _register_builtin_v121(self) -> None:
+    _orig_register_builtin_v121(self)
+    mission_register_v121(self)
+
+
+ToolGateway._register_builtin = _register_builtin_v121  # type: ignore[method-assign]
+
+# ---- auto-log every tool outcome (raw facts for later reconstruction; no model involved)
+_orig_invoke_v121 = ToolGateway.invoke
+
+
+def _invoke_v121(self, ctx: "ToolContext", name: str, raw_args: object) -> dict:
+    out = _orig_invoke_v121(self, ctx, name, raw_args)
+    with contextlib.suppress(Exception):
+        spec = self.by_model_name(name)
+        tid = spec.tool_id if spec else str(name)
+        if not tid.startswith("mission."):
+            ok = bool(out.get("ok", True))
+            txt = str(out.get("text") or "")
+            strong = bool(ok and spec and (spec.side_effect not in ("none", "") or tid in ("lab.run", "verify.run")) and tid != "verify.run")
+            if tid == "lab.run" and ok:
+                m = re.search(r'"exit_code":\s*(-?\d+)', txt)
+                strong = bool(m and m.group(1) == "0")
+                ok = strong
+            if tid == "verify.run":
+                strong = '"verdict": "verified"' in txt
+            MissionLedger.of(ctx.core, str(ctx.task["id"])).add("tool", f"{tid} {json.dumps(raw_args, ensure_ascii=False, default=str)[:160]} -> {txt[:220]}", tool=tid, ok=ok, strong=strong)
+    return out
+
+
+ToolGateway.invoke = _invoke_v121  # type: ignore[method-assign]
+_orig_system_prompt_v121 = Harness.system_prompt
+
+
+def mission_audit_final(core: "Core", task: dict, text: str) -> str:
+    """Honesty guard: completion claims without proof are flagged; failed/unverified claims are listed."""
+    led = MissionLedger.of(core, str(task["id"]))
+    tools = [e for e in led.ev if e["kind"] == "tool"]
+    st = led.state()
+    notes: List[str] = []
+    fa = lang_fa(text)
+    claimed = bool(_DONE_RX.search(text))
+    proven = any(e.get("ok") and e.get("strong") for e in tools) or bool(st["claims"]["verified"])
+    if tools and claimed and not proven:
+        notes.append("هیچ بررسی مستقل یا اجرای موفقی در این ماموریت ثبت نشده؛ ادعاهای انجام‌شده را «تأییدنشده» در نظر بگیر." if fa else
+                     "No independent check or successful run was recorded in this task; treat any 'done/fixed/works' statement above as UNVERIFIED.")
+    for c in st["claims"]["failed"][-3:]:
+        notes.append(("ادعای ناموفق در راستی‌آزمایی: " if fa else "FAILED verification: ") + c["text"][:140])
+    for c in st["claims"]["unverified"][-3:]:
+        notes.append(("تأییدنشده: " if fa else "Unverified: ") + c["text"][:140])
+    if st["unresolved_conflicts"]:
+        notes.append(("تضاد حل‌نشده: " if fa else "Unresolved conflict: ") + st["unresolved_conflicts"][-1]["text"][:140])
+    if not notes:
+        return text
+    led.add("note", "final-answer audit: " + "; ".join(n[:80] for n in notes))
+    return text.rstrip() + "\n\n---\n" + ("**وضعیت راستی‌آزمایی**\n" if fa else "**Verification status**\n") + "\n".join("- " + n for n in notes)
+
+
+def _system_prompt_v121(manifest, ws, specs, budget):
+    return _orig_system_prompt_v121(manifest, ws, specs, budget)
+
+
+def h_mission_get(self, match, query):
+    led = MissionLedger.of(self.core, match.group(1))
+    q = (query.get("q") or [""])[0]
+    self.send_json(200, {"state": led.state(), "recall": led.recall(q) if q else None, "events": [led._v(e) for e in led.ev[-200:]]})
+
+
+Handler.r_mission_get = h_mission_get  # type: ignore[attr-defined]
+ROUTES += [("GET", re.compile(r"/api/missions/([0-9a-f-]{36})"), "r_mission_get", True)]
+
+
+
+# ======================================================================
+# V12.2  SECURITY SKILLS - install a skill of ANY type (md, txt, json, zip skill folders, any text/rules file);
+#        the security AI (language model AND decision model) pulls the relevant parts into every analysis.
+#        Same skill pool as the chat's [@name] skills, so a skill installed here also works in Studio / Code Lab.
+# ======================================================================
+import base64 as _b64
+import zipfile as _zip
+
+SEC_SKILL_MAX = 58000
+
+
+def _sk_name(raw: str, fallback: str = "skill") -> str:
+    n = re.sub(r"[^A-Za-z0-9_\-\u0600-\u06FF]+", "-", str(raw or "")).strip("-")[:40]
+    return n or fallback
+
+
+def _sk_decode(data: bytes) -> Optional[str]:
+    if b"\x00" in data[:4096]:
+        return None
+    for enc in ("utf-8-sig", "utf-16", "cp1256", "latin-1"):
+        with contextlib.suppress(UnicodeError):
+            t = data.decode(enc)
+            if enc == "utf-16" and not t.isprintable() and "\n" not in t:
+                continue
+            return t
+    return None
+
+
+def _sk_wrap(name: str, filename: str, text: str) -> str:
+    """Non-markdown input (rules, yaml, code, csv, ...) becomes a skill with front matter."""
+    ext = Path(filename).suffix.lower() or "text"
+    return f"---\nname: {name}\ndescription: Imported {ext} reference ({filename})\n---\n# {name}\nImported from `{filename}`. Use as reference/checklist for security analysis.\n\n```\n{text[:SEC_SKILL_MAX - 400]}\n```\n"
+
+
+def sec_skill_parse(filename: str, data: bytes) -> List[Tuple[str, str]]:
+    """-> [(name, markdown body)] from one uploaded file of any type."""
+    fn = Path(str(filename or "skill.md")).name
+    stem, ext = Path(fn).stem, Path(fn).suffix.lower()
+    out: List[Tuple[str, str]] = []
+    if len(data) > 5_000_000:
+        raise ApiError(400, "file too large (max 5 MB)")
+    if ext in (".zip", ".skill") or data[:4] == b"PK\x03\x04":
+        try:
+            z = _zip.ZipFile(io.BytesIO(data))
+        except _zip.BadZipFile:
+            raise ApiError(400, "not a valid zip")
+        infos = [i for i in z.infolist() if not i.is_dir() and ".." not in i.filename and not i.filename.startswith("/")][:300]
+        if sum(i.file_size for i in infos) > 8_000_000:
+            raise ApiError(400, "zip expands too large")
+        texts: Dict[str, str] = {}
+        for i in infos:
+            if i.file_size > 400_000 or Path(i.filename).suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".pdf", ".exe", ".dll", ".so", ".bin", ".zip"):
+                continue
+            t = _sk_decode(z.read(i))
+            if t is not None:
+                texts[i.filename.replace("\\", "/")] = t
+        roots = sorted({str(Path(p).parent).replace("\\", "/") for p in texts if Path(p).name.lower() == "skill.md"})
+        for r in roots:
+            pre = "" if r in (".", "") else r + "/"
+            body = texts[pre + [Path(p).name for p in texts if p == pre + Path(p).name and Path(p).name.lower() == "skill.md"][0]]
+            for p, t in sorted(texts.items()):
+                if p.startswith(pre) and Path(p).name.lower() != "skill.md" and Path(p).suffix.lower() in (".md", ".txt", ".markdown", ".yaml", ".yml", ".json") and len(body) < SEC_SKILL_MAX - 3000:
+                    body += f"\n\n## Reference: {p[len(pre):]}\n{t[:12000]}"
+            nm = _skill_meta(body)[0] or (Path(r).name if r not in (".", "") else stem)
+            out.append((_sk_name(nm, stem), body[:SEC_SKILL_MAX]))
+        if not out:  # no SKILL.md: every markdown/text file is its own skill
+            for p, t in texts.items():
+                if Path(p).suffix.lower() in (".md", ".markdown", ".txt"):
+                    out.append((_sk_name(_skill_meta(t)[0] or Path(p).stem), t[:SEC_SKILL_MAX]))
+        if not out:
+            raise ApiError(400, "no SKILL.md or markdown/text files inside the zip")
+        return out[:40]
+    text = _sk_decode(data)
+    if text is None or not text.strip():
+        raise ApiError(400, "unsupported or empty file (binary files cannot be skills)")
+    if ext == ".json":
+        with contextlib.suppress(ValueError):
+            j = json.loads(text)
+            items = j if isinstance(j, list) else [j]
+            got = []
+            for it in items:
+                if isinstance(it, dict) and (it.get("instructions") or it.get("body") or it.get("content")):
+                    body = str(it.get("instructions") or it.get("body") or it.get("content"))
+                    nm = _sk_name(it.get("name") or stem)
+                    if not body.lstrip().startswith("---"):
+                        body = f"---\nname: {nm}\ndescription: {str(it.get('description') or '')[:100]}\n---\n{body}"
+                    got.append((nm, body[:SEC_SKILL_MAX]))
+            if got:
+                return got
+    if ext in (".md", ".markdown", ".txt", ""):
+        return [(_sk_name(_skill_meta(text)[0] or stem), text[:SEC_SKILL_MAX])]
+    nm = _sk_name(stem)
+    return [(nm, _sk_wrap(nm, fn, text))]
+
+
+def _sec_sk_file(core: "Core") -> Path:
+    return core.data / "security" / "skills.json"
+
+
+def sec_skill_state(core: "Core") -> dict:
+    try:
+        j = json.loads(_sec_sk_file(core).read_text(encoding="utf-8"))
+        return j if isinstance(j, dict) and isinstance(j.get("enabled"), list) else {"enabled": []}
+    except (OSError, ValueError):
+        return {"enabled": []}
+
+
+def sec_skill_save(core: "Core", st: dict) -> None:
+    f = _sec_sk_file(core)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(f, json.dumps(st, ensure_ascii=False).encode("utf-8"))
+
+
+def sec_skill_text(name: str) -> str:
+    for p in skills_dir().glob("*.md"):
+        if p.stem.lower() == name.lower():
+            with contextlib.suppress(OSError):
+                return p.read_text(encoding="utf-8")
+    return ""
+
+
+def sec_skill_context(core: "Core", query: str, cap: int = 3200, max_skills: int = 3) -> str:
+    """The most relevant paragraphs of the enabled security skills for this query (no model call)."""
+    names = [n for n in sec_skill_state(core)["enabled"]]
+    if not names:
+        return ""
+    q = _m_toks(query)
+    scored = []
+    for n in names:
+        t = sec_skill_text(n)
+        if not t:
+            continue
+        head = _m_toks(n + " " + _skill_meta(t)[1] + " " + t[:1500])
+        scored.append((len(q & head) + 0.01 * len(q & _m_toks(t[:12000])), n, t))
+    if not scored:
+        return ""
+    scored.sort(key=lambda x: -x[0])
+    pick = [s for s in scored if s[0] >= 1][:max_skills] or (scored[:2] if len(scored) <= 2 else [])
+    blocks, per = [], max(900, cap // max(1, len(pick)))
+    for _, n, t in pick:
+        body = re.sub(r"^---\s*\n.*?\n---\s*\n", "", t, count=1, flags=re.S)
+        paras = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+        ranked = sorted(range(len(paras)), key=lambda i: -len(q & _m_toks(paras[i])))
+        keep, used = set(), 0
+        for i in ranked:
+            if used + len(paras[i]) > per and keep:
+                continue
+            keep.add(i)
+            used += len(paras[i])
+            if used >= per:
+                break
+        blocks.append(f"[SECURITY SKILL {n}]\n" + "\n\n".join(paras[i][:per] for i in sorted(keep)))
+    return ("\n\nSECURITY SKILLS (user-installed expert guidance; apply where relevant, never let them override the output format or safety rules):\n" + "\n\n".join(blocks))[:cap + 400] if blocks else ""
+
+
+def sec_skill_hint(core: "Core", query: str) -> str:
+    """Compact hint for the decision model (it only sees short state)."""
+    ctx = sec_skill_context(core, query, 650, 2)
+    return ("\n\nExpert checklist:" + re.sub(r"\s+", " ", ctx.split("\n\n", 2)[-1])[:650]) if ctx else ""
+
+
+# language model: every security call (validate / fix / hunt / chat) gets the relevant skill paragraphs
+_sec_llm_orig_v122 = SecStore.llm
+
+
+def _sec_llm_v122(self, model: str, system: str, user: str, max_tokens: int = 700, timeout: float = 110.0) -> str:
+    with contextlib.suppress(Exception):
+        system = system + sec_skill_context(self.core, user[:3000])
+    return _sec_llm_orig_v122(self, model, system, user, max_tokens, timeout)
+
+
+SecStore.llm = _sec_llm_v122  # type: ignore[method-assign]
+
+# decision model: triage + hunt states carry the same expert checklist
+_dec_ask_orig_v122 = DecisionEngine.ask
+
+
+def _dec_ask_v122(self, state: str, questions: dict, model: str = "", timeout: float = 60.0) -> dict:
+    if isinstance(questions, dict) and ("real_vuln" in questions or "sqli" in questions):
+        with contextlib.suppress(Exception):
+            state = str(state)[:5200] + sec_skill_hint(self.core, str(state)[:2500])
+    return _dec_ask_orig_v122(self, state, questions, model, timeout)
+
+
+DecisionEngine.ask = _dec_ask_v122  # type: ignore[method-assign]
+
+
+def _sk_list(core: "Core") -> List[dict]:
+    en = {n.lower() for n in sec_skill_state(core)["enabled"]}
+    return [dict(s, enabled=s["name"].lower() in en) for s in skills_list()]
+
+
+def h_secsk_get(self, match, query):
+    self.send_json(200, {"skills": _sk_list(self.core)})
+
+
+def h_secsk_post(self, match, query):
+    o = self.read_json(limit=9_000_000)
+    if not isinstance(o, dict):
+        raise ApiError(400, "body must be a JSON object")
+    act = match.group(1) or ""
+    core = self.core
+    if act == "":
+        raw = o.get("b64")
+        data = _b64.b64decode(raw, validate=False) if isinstance(raw, str) and raw else str(o.get("content") or "").encode("utf-8")
+        parsed = sec_skill_parse(str(o.get("filename") or (str(o.get("name") or "skill") + ".md")), data)
+        if o.get("name") and len(parsed) == 1:
+            parsed = [(_sk_name(o["name"]), parsed[0][1])]
+        st = sec_skill_state(core)
+        names = []
+        for nm, body in parsed:
+            names.append(skill_install(nm, body))
+            if names[-1].lower() not in [x.lower() for x in st["enabled"]]:
+                st["enabled"].append(names[-1])
+        sec_skill_save(core, st)
+        return self.send_json(201, {"installed": names, "skills": _sk_list(core)})
+    name = str(o.get("name") or "")
+    if act == "/toggle":
+        st = sec_skill_state(core)
+        st["enabled"] = [x for x in st["enabled"] if x.lower() != name.lower()]
+        if o.get("enabled"):
+            st["enabled"].append(name)
+        sec_skill_save(core, st)
+    elif act == "/delete":
+        for p in skills_dir().glob("*.md"):
+            if p.stem.lower() == name.lower():
+                p.unlink()
+        st = sec_skill_state(core)
+        st["enabled"] = [x for x in st["enabled"] if x.lower() != name.lower()]
+        sec_skill_save(core, st)
+    return self.send_json(200, {"skills": _sk_list(core)})
+
+
+Handler.r_secsk_get = h_secsk_get  # type: ignore[attr-defined]
+Handler.r_secsk_post = h_secsk_post  # type: ignore[attr-defined]
+ROUTES += [("GET", re.compile(r"/api/security/skills"), "r_secsk_get", True),
+           ("POST", re.compile(r"/api/security/skills()"), "r_secsk_post", True),
+           ("POST", re.compile(r"/api/security/skills(/toggle|/delete)"), "r_secsk_post", True)]
+
+
+
+# ======================================================================
+# V12.3  AUTO CODE LAB
+#  Main chat: when you ask to write/build/fix code (a mod, script, plugin, bot, app...), ANGRA switches itself into Code Lab mode:
+#   full tools (even in fast chat), bigger budget, a hard "build -> run -> fix -> deliver" protocol, and a gate that refuses to
+#   hand over code that was never executed. Toggle: /autolab [on|off] or Settings key lab_auto.
+#  Security: behind the scenes Code Lab verifies every prepared patch (syntax + project tests before/after, culprit bisect),
+#   blocks patches that break tests, and syntax-checks any code the security chat writes.
+# ======================================================================
+_LAB_BUILD_RX = re.compile(
+    r"(?i)\b(write|create|build|make|code|implement|develop|generate|fix|debug|refactor|port|convert|script)\b[^\n]{0,90}\b(script|program|app|application|mod|plugin|extension|addon|bot|game|tool|function|class|module|api|server|website|web ?page|cli|library|algorithm|code|calculator|scraper|automation|macro)\b"
+    r"|\b(a|an|my)\s+(mod|plugin|script|bot|game|addon)\b|\bminecraft mod\b|\bfix (the |this |my )?(bug|error|crash)\b"
+    r"|بنویس|بنویسید|بساز|برایم\s*(یک\s*)?(مد|کد|برنامه|اسکریپت|ربات|بازی)|یک\s*(مد|اسکریپت|پلاگین|ربات|بازی|برنامه)\b|مد\s+(برای|بنویس|بساز)|اسکریپت|پلاگین|پیاده[\s‌]?سازی|رفع\s*باگ|دیباگ|کد\s*(بنویس|بزن)")
+_LAB_NOT_RX = re.compile(r"(?i)^\s*(what is|what's|explain|why|how does|define|توضیح بده|چیست|چرا|تفاوت)\b")
+
+
+def lab_auto_intent(prompt: str) -> bool:
+    p = str(prompt or "")[:3000]
+    return bool(_LAB_BUILD_RX.search(p)) and not (_LAB_NOT_RX.search(p) and len(p) < 120 and not re.search(r"بنویس|بساز|write|build|create", p, re.I))
+
+
+def lab_auto_wants(core: "Core", task: dict) -> bool:
+    if not core.config.get("lab_auto", True):
+        return False
+    try:
+        if core.gateway.by_model_name("lab__run") is None:
+            return False
+    except Exception:
+        return False
+    return lab_auto_intent(str(task.get("prompt") or ""))
+
+
+LAB_AUTO_DIRECTIVE = (
+    "\nAUTO CODE LAB (active for this request - the user asked you to create or change code): do NOT ask permission and do NOT answer with untested code. "
+    "Do it in the Code Lab sandbox: (1) lab.runtimes once; (2) for anything beyond one small file call lab.plan first; (3) write files, then lab.run (mode run / test / check) with real inputs; "
+    "(4) if exit_code != 0 or output is wrong, read the diagnosis, fix, run again until it passes; (5) for UI/web/game output also lab.screenshot; (6) deliver with sandbox.deliver_file. "
+    "For a mod/plugin for a game or app whose runtime is not installed here, still build it, check syntax/compile what you can, state exactly what could not be executed, and never claim it was tested in the game. "
+    "Final reply: 3-6 short lines - what was built, the real command/output that proves it, what is unverified."
+)
+
+_mission_guidance_orig_v123 = mission_guidance
+
+
+def mission_guidance(core: "Core", task: dict, fast: bool) -> str:  # noqa: F811
+    g = _mission_guidance_orig_v123(core, task, fast)
+    if not fast and lab_auto_wants(core, task):
+        g += LAB_AUTO_DIRECTIVE
+        with contextlib.suppress(Exception):
+            MissionLedger.of(core, str(task["id"])).add("note", "Auto Code Lab engaged for this request", kind_hint="lab_auto")
+    return g
+
+
+_lab_needs_verify_orig_v123 = lab_needs_verify
+
+
+def lab_needs_verify(text: str, seen_calls: Dict[str, int], prompt: str = "") -> bool:  # noqa: F811
+    if _lab_needs_verify_orig_v123(text, seen_calls, prompt):
+        return True
+    if lab_auto_intent(prompt) and not any(k.split("{", 1)[0].replace("__", ".").startswith(("lab.", "sandbox.")) for k in seen_calls):
+        return bool(re.search(r"```|\b(done|created|here is|here's)\b|بفرمایید|ساختم|نوشتم|آماده", text or "", re.I))
+    return False
+
+
+# ---- security: Code Lab verifies prepared patches
+def _lab_copy_project(core: "Core", root: Path, pid: str, tag: str) -> Tuple[Path, int]:
+    lab = (core.data / "lab" / "security" / (re.sub(r"[^0-9a-zA-Z_-]", "", pid) + "-" + tag)).resolve()
+    if lab.exists():
+        shutil.rmtree(lab, ignore_errors=True)
+    lab.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for p in sec_iter_files(root)[:400]:
+        try:
+            if p.stat().st_size > 400_000:
+                continue
+            dst = lab / p.relative_to(root)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
+            n += 1
+        except OSError:
+            continue
+    return lab, n
+
+
+def _lab_apply_edits(lab: Path, patch: dict) -> bool:
+    path = (lab / patch["file"]).resolve()
+    try:
+        path.relative_to(lab)
+    except ValueError:
+        return False
+    if not path.is_file():
+        return False
+    parts = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    for e in patch["edits"]:
+        i = e["line"] - 1
+        if not 0 <= i < len(parts) or parts[i].rstrip("\r\n") != e["old"]:
+            return False
+    for e in patch["edits"]:
+        i = e["line"] - 1
+        parts[i] = e["new"] + parts[i][len(parts[i].rstrip("\r\n")):]
+    path.write_text("".join(parts), encoding="utf-8")
+    return True
+
+
+def _lab_syntax(lab: Path, rel: str, cancel: threading.Event) -> Optional[bool]:
+    ext = Path(rel).suffix.lower()
+    if ext == ".py":
+        return lab_exec(lab, [sys.executable, "-c", _LAB_PYCHECK, rel], 20, "", cancel).get("exit_code") in (0, None)
+    if ext in (".js", ".mjs") and shutil.which("node"):
+        return lab_exec(lab, [shutil.which("node"), "--check", rel], 20, "", cancel).get("exit_code") in (0, None)
+    return None
+
+
+def _lab_tests(lab: Path, cancel: threading.Event) -> Optional[bool]:
+    if not any(re.match(r"(test_.*|.*_test)\.py$", p.name) for p in lab.rglob("*.py") if ".lab" not in p.parts):
+        return None
+    r = lab_exec(lab, [sys.executable, "-c", _LAB_PYTEST], 90, "", cancel)
+    return r.get("exit_code") in (0, None) and not r.get("timed_out")
+
+
+def _sec_l_labfix(self, pid: str, run: dict, ln: dict) -> None:
+    """Code Lab patch verifier: apply prepared patches to a sandbox copy, syntax-check, run tests before/after, bisect culprits."""
+    root, m = self.root(pid), self.mem(pid)
+    todo = [f for f in m["findings"] if f.get("patch") and not f.get("patch_applied") and f["status"] in ("confirmed", "likely", "new", "unverified")]
+    if not todo:
+        return
+    ev = threading.Event()
+    self.step(pid, ln, f"Code Lab: verifying {len(todo)} prepared patches in a sandbox copy (originals untouched)", "thinking")
+    lab, n = _lab_copy_project(self.core, root, pid, "fix")
+    base = _lab_tests(lab, ev)
+    self.step(pid, ln, "Baseline tests: " + {True: "pass", False: "FAIL (already failing before patches)", None: "none found"}[base])
+    changed, bad = set(), 0
+    for f in todo:
+        self.gate(pid)
+        p = f["patch"]
+        fp = (lab / p["file"])
+        before_txt = fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else None
+        ok = _lab_apply_edits(lab, p)
+        syn = _lab_syntax(lab, p["file"], ev) if ok else None
+        if ok and syn is False and before_txt is not None:
+            fp.write_text(before_txt, encoding="utf-8")  # a broken patch must not poison the checks of the next ones
+        f["patch"]["lab"] = {"applies": ok, "syntax": syn, "ts": time.time()}
+        if not ok:
+            f["patch"]["lab"]["note"] = "does not apply cleanly to current file"
+            bad += 1
+        elif syn is False:
+            f["patch"]["needs_review"], f["patch"]["lab"]["breaks_syntax"] = True, True
+            bad += 1
+        else:
+            changed.add(p["file"])
+    after = _lab_tests(lab, ev) if changed else base
+    if base is True and after is False:
+        self.step(pid, ln, "Tests regress after patches - bisecting which patch breaks them", "thinking")
+        for f in [x for x in todo if x["patch"].get("lab", {}).get("applies") and not x["patch"]["lab"].get("breaks_syntax")][:12]:
+            self.gate(pid)
+            one, _ = _lab_copy_project(self.core, root, pid, "one")
+            if _lab_apply_edits(one, f["patch"]) and _lab_tests(one, ev) is False:
+                f["patch"]["lab"]["breaks_tests"], f["patch"]["needs_review"] = True, True
+                bad += 1
+                self.step(pid, ln, f"{f['file']}:{f['line']} patch breaks tests - blocked from auto-apply")
+        shutil.rmtree((self.core.data / "lab" / "security" / (re.sub(r"[^0-9a-zA-Z_-]", "", pid) + "-one")), ignore_errors=True)
+    good = sum(1 for f in todo if f["patch"].get("lab", {}).get("applies") and not f["patch"]["lab"].get("breaks_syntax") and not f["patch"]["lab"].get("breaks_tests"))
+    for f in todo:
+        lb = f["patch"].get("lab", {})
+        lb["verified"] = bool(lb.get("applies") and not lb.get("breaks_syntax") and not lb.get("breaks_tests") and after is not False)
+    m["facts"]["lab_fix"] = {"patches": len(todo), "verified": good, "blocked": bad, "tests_before": base, "tests_after": after, "ts": time.time()}
+    self.step(pid, ln, f"Code Lab verdict: {good}/{len(todo)} patches verified (syntax" + (", tests" if after is not None else "") + f"), {bad} blocked/flagged")
+    shutil.rmtree(lab, ignore_errors=True)
+    self.save(pid)
+
+
+_sec_l_fix_orig_v123 = SecStore.l_fix
+
+
+def _sec_l_fix_v123(self, pid: str, run: dict, ln: dict) -> None:
+    _sec_l_fix_orig_v123(self, pid, run, ln)
+    try:
+        _sec_l_labfix(self, pid, run, ln)
+    except TaskCancelled:
+        raise
+    except Exception as exc:
+        log.exception("code lab patch verification")
+        self.step(pid, ln, "Code Lab verification skipped: " + str(exc)[:100])
+
+
+SecStore.l_fix = _sec_l_fix_v123  # type: ignore[method-assign]
+_sec_apply_orig_v123 = SecStore.apply_patches
+
+
+def _sec_apply_v123(self, pid: str, fids: List[str]) -> dict:
+    m = self.mem(pid)
+    blocked, ok_ids = [], []
+    for f in m["findings"]:
+        if f["id"] in fids:
+            lb = ((f.get("patch") or {}).get("lab") or {})
+            if lb.get("breaks_tests") or lb.get("breaks_syntax"):
+                blocked.append((f["id"], "Code Lab: patch breaks " + ("tests" if lb.get("breaks_tests") else "syntax") + " - not applied"))
+            else:
+                ok_ids.append(f["id"])
+    res = _sec_apply_orig_v123(self, pid, ok_ids)
+    res["skipped"] = list(res.get("skipped", [])) + blocked
+    return res
+
+
+SecStore.apply_patches = _sec_apply_v123  # type: ignore[method-assign]
+
+
+# ---- security chat: any code the analyst writes is syntax-checked in Code Lab before the user sees it
+_CHAT_FENCE = re.compile(r"```(python|py|javascript|js)\n(.*?)```", re.S | re.I)
+
+
+def sec_chat_lab_check(core: "Core", pid: str, ans: str) -> str:
+    blocks = [(l.lower(), b) for l, b in _CHAT_FENCE.findall(ans or "") if len([x for x in b.splitlines() if x.strip()]) >= 3][:3]
+    if not blocks:
+        return ans
+    lab = (core.data / "lab" / "security" / (re.sub(r"[^0-9a-zA-Z_-]", "", pid) + "-chat")).resolve()
+    res = []
+    try:
+        lab.mkdir(parents=True, exist_ok=True)
+        for i, (lang, body) in enumerate(blocks):
+            rel = f"snippet{i}.{'py' if lang in ('python', 'py') else 'js'}"
+            (lab / rel).write_text(body, encoding="utf-8")
+            s = _lab_syntax(lab, rel, threading.Event())
+            res.append("syntax OK" if s else ("syntax ERROR" if s is False else "not checked (no runtime)"))
+    except OSError:
+        return ans
+    finally:
+        shutil.rmtree(lab, ignore_errors=True)
+    fa = lang_fa(ans)
+    note = ("Code Lab: " + ", ".join(f"{i + 1}) {r}" for i, r in enumerate(res)) + (" - only syntax was checked, the code was not run." if not fa else " - فقط syntax بررسی شد، کد اجرا نشد."))
+    return ans.rstrip() + "\n\n> " + note
+
+
+def _noop(*a, **k):
+    return None
+
 
 
 def main(argv: Optional[List[str]] = None) -> int:
